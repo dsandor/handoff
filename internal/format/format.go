@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/dsandor/handoff/internal/store"
@@ -134,4 +135,13 @@ func ProjectDir() string {
 	}
 	d, _ := os.Getwd()
 	return d
+}
+
+var threadIDPattern = regexp.MustCompile(`^t_[0-9a-f]+_[0-9a-f]+\z`)
+
+// SafeThreadID reports whether id has the shape the server gives thread ids.
+// Anything else must not be used in a file name: ids come from the server
+// (or the command line), and "../x" would write outside the target directory.
+func SafeThreadID(id string) bool {
+	return threadIDPattern.MatchString(id)
 }

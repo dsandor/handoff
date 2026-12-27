@@ -324,3 +324,30 @@ func TestTokenRemovalRevokes(t *testing.T) {
 		t.Fatal("send to a removed agent accepted")
 	}
 }
+
+// With a key, the server proves it holds the key for a nonce the client
+// picks, so the id alone cannot be replayed by another program.
+func TestInstanceProof(t *testing.T) {
+	st, _ := store.Open("", 30)
+	key := []byte("0123456789abcdef0123456789abcdef")
+	ts := httptest.NewServer(server.New(st, map[string]string{"api": tokA}, server.Options{Instance: "inst-1", InstanceKey: key}))
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/v1/instance?nonce=abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct{ Instance, Proof string }
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Instance != "inst-1" || out.Proof != server.InstanceProof(key, "abc123") || out.Proof == "" {
+		t.Fatalf("got %+v", out)
+	}
+	if out.Proof == server.InstanceProof(key, "other") || out.Proof == server.InstanceProof([]byte("wrong key"), "abc123") {
+		t.Fatal("proof does not depend on the nonce and the key")
+	}
+	if strings.Contains(out.Proof, string(key)) {
+		t.Fatal("the key leaked")
+	}
+}

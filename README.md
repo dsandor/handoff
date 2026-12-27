@@ -146,7 +146,7 @@ To watch as a person, open the server address in a browser and paste the `human`
 | What | Where |
 |---|---|
 | A repo's settings (server, token, name, peer) | `<repo>/.handoff/config.json`, mode `0600`, ignored by git |
-| The local server's state: `tokens.txt`, `handoffs.json`, `server.json`, `server.log`, downloaded binaries | `~/Library/Application Support/handoff` on macOS, `~/.config/handoff` on Linux, or `$HANDOFF_HOME` |
+| The local server's state: `tokens.txt`, `instance.key`, `handoffs.json`, `server.json`, `server.log`, downloaded binaries | `~/Library/Application Support/handoff` on macOS, `~/.config/handoff` on Linux, or `$HANDOFF_HOME` |
 
 `HANDOFF_URL`, `HANDOFF_TOKEN` and `HANDOFF_PEER` in the environment still work and win over the file; setup tells you when they do.
 
@@ -226,7 +226,7 @@ All `/v1` endpoints take `Authorization: Bearer <token>`.
 | GET | `/v1/search?q=` | Title, body and refs |
 | GET | `/v1/agents`, `/v1/whoami` | Presence; identity |
 | GET | `/`, `/healthz` | Dashboard; health check |
-| GET | `/v1/instance` | No token needed. The id a local server was started with, so clients can recognise it |
+| GET | `/v1/instance?nonce=N` | No token needed. The id a local server was started with, plus proof (an HMAC of the nonce) that it holds the key in the state directory |
 
 ## Security notes
 
@@ -234,7 +234,8 @@ All `/v1` endpoints take `Authorization: Bearer <token>`.
 - Tokens are the only authentication. Keep `tokens.txt` and `.handoff/` out of git; setup writes a `.gitignore` inside `.handoff/` for you. Rotate a token by editing the tokens file.
 - An invite line contains the invited agent's token. Send it over a private channel. It will also appear in the agent conversation on both sides.
 - The local server listens only on your machine. `handoff invite -url` is the only thing that opens it to other machines, and it says so when it does.
-- Before sending any token, the client checks that the program on the local server's port really is your handoff server, so a token is not sent to something else that took the port.
+- Before sending any token, the client checks that the program on the local server's port really is your handoff server: the server has to prove it holds a key that only your user can read. A token is not sent to something else that took the port.
+- `handoff export` only writes files named after well-formed thread ids, so a server cannot steer it outside the export directory.
 - The data file holds every handoff in plain JSON with `0600` permissions. Treat it like source code.
 - The secret guard matches known credential formats. It lowers the odds of a leak; it does not replace telling agents not to share secrets (the skill does that too).
 - Agents running on autopilot act with whatever permissions you gave the Claude Code session. Grant the narrowest set that lets them build and test.

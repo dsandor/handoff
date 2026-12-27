@@ -4,6 +4,7 @@
 package localserver
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/dsandor/handoff/internal/client"
 	"github.com/dsandor/handoff/internal/config"
+	"github.com/dsandor/handoff/internal/server"
 )
 
 // FirstPort is where the search for a free port starts.
@@ -231,29 +233,63 @@ func Init(home string) (State, error) {
 	if _, _, err := AddToken(TokensPath(home), "human"); err != nil {
 		return State{}, err
 	}
+	if _, err := instanceKey(home); err != nil {
+		return State{}, err
+	}
 	return s, SaveState(home, s)
 }
 
 var probe = &http.Client{Timeout: 2 * time.Second}
 
+// KeyPath is the file holding the key the local server proves itself with.
+func KeyPath(home string) string { return filepath.Join(home, "instance.key") }
+
+// instanceKey returns the key, creating it (mode 0600) if it does not exist.
+func instanceKey(home string) ([]byte, error) {
+	if b, err := os.ReadFile(KeyPath(home)); err == nil && len(b) >= 32 {
+		return b, nil
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, err
+	}
+	key := []byte(hex.EncodeToString(raw))
+	if err := config.WriteFileAtomic(KeyPath(home), key, 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
 // Ours reports whether the program answering on the state's port is this
-// machine's handoff server. It sends no token.
-func Ours(s State) bool {
+// machine's handoff server. It sends no token. The server has to prove it
+// holds the key in the state directory for a fresh nonce, so a program that
+// only learned the instance id cannot pass.
+func Ours(home string, s State) bool {
 	if s.Instance == "" {
 		return false
 	}
-	resp, err := probe.Get(s.URL() + "/v1/instance")
+	key, err := os.ReadFile(KeyPath(home))
+	if err != nil || len(key) < 32 {
+		return false
+	}
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return false
+	}
+	nonce := hex.EncodeToString(raw)
+	resp, err := probe.Get(s.URL() + "/v1/instance?nonce=" + nonce)
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
 	var out struct {
 		Instance string `json:"instance"`
+		Proof    string `json:"proof"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out) != nil {
 		return false
 	}
-	return out.Instance == s.Instance
+	return out.Instance == s.Instance && hmac.Equal([]byte(out.Proof), []byte(server.InstanceProof(key, nonce)))
 }
 
 // Ensure makes sure the local server is running, starting it if needed. If
@@ -266,7 +302,7 @@ func Ensure(home string) error {
 		}
 		return err
 	}
-	if Ours(s) {
+	if Ours(home, s) {
 		return nil
 	}
 	unlock, err := lock(home)
@@ -277,11 +313,14 @@ func Ensure(home string) error {
 	if s, err = LoadState(home); err != nil {
 		return err
 	}
-	if Ours(s) { // another session started it while we waited for the lock
+	if Ours(home, s) { // another session started it while we waited for the lock
 		return nil
 	}
 	exe, err := Executable()
 	if err != nil {
+		return err
+	}
+	if _, err := instanceKey(home); err != nil { // state from before keys existed
 		return err
 	}
 	logf, err := os.OpenFile(filepath.Join(home, "server.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -301,6 +340,7 @@ func Ensure(home string) error {
 		cmd := exec.Command(exe, "serve",
 			"-addr", net.JoinHostPort(s.Listen, strconv.Itoa(s.Port)),
 			"-instance", s.Instance,
+			"-instance-key-file", KeyPath(home),
 			"-data", filepath.Join(home, "handoffs.json"),
 			"-tokens-file", TokensPath(home))
 		cmd.Stdout, cmd.Stderr = logf, logf
@@ -318,7 +358,7 @@ func Ensure(home string) error {
 		deadline := time.After(5 * time.Second)
 	wait:
 		for {
-			if Ours(s) {
+			if Ours(home, s) {
 				return nil
 			}
 			select {
@@ -350,14 +390,14 @@ func Stop(home string) error {
 		}
 		return err
 	}
-	if s.PID <= 0 || !Ours(s) {
+	if s.PID <= 0 || !Ours(home, s) {
 		return nil
 	}
 	if err := syscall.Kill(s.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if !Ours(s) {
+		if !Ours(home, s) {
 			return nil
 		}
 	}

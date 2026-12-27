@@ -260,7 +260,7 @@ func Status(o Options) (Result, error) {
 		if home, err := config.Home(); err == nil {
 			if st, err := localserver.LoadState(home); err == nil {
 				res.URL = st.URL()
-				localIsOurs = localserver.Ours(st)
+				localIsOurs = localserver.Ours(home, st)
 			}
 		}
 	}

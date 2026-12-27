@@ -201,7 +201,7 @@ func stopCmd() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if !localserver.Ours(st) {
+	if !localserver.Ours(home, st) {
 		fmt.Println("The local handoff server is not running.")
 		return
 	}
@@ -245,6 +245,7 @@ func serve(args []string) {
 	maxHops := fs.Int("max-hops", 30, "max back-and-forths in one thread before agents must stop")
 	claimTTL := fs.Duration("claim-ttl", 0, "requeue claims older than this (0 = never)")
 	instance := fs.String("instance", "", "id served at /v1/instance so clients can recognise this server (set by `handoff setup`)")
+	instanceKeyFile := fs.String("instance-key-file", "", "file holding the key this server proves itself with at /v1/instance (set by `handoff setup`)")
 	_ = fs.Parse(args)
 
 	pairs := strings.Split(*tokens, ",")
@@ -263,6 +264,12 @@ func serve(args []string) {
 	// file later are picked up without a restart.
 	if len(agents) < 1 {
 		log.Fatal("need at least one agent, e.g. -tokens-file with a line api=<token> (generate tokens with `handoff token`)")
+	}
+	var instanceKey []byte
+	if *instanceKeyFile != "" {
+		if instanceKey, err = os.ReadFile(*instanceKeyFile); err != nil {
+			log.Fatal(err)
+		}
 	}
 	st, err := store.Open(*data, *maxHops)
 	if err != nil {
@@ -289,7 +296,7 @@ func serve(args []string) {
 	for n := range agents {
 		names = append(names, n)
 	}
-	srv := &http.Server{Addr: *addr, Handler: server.New(st, agents, server.Options{AllowSecrets: *allowSecrets, TokensFile: *tokensFile, Instance: *instance}), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: server.New(st, agents, server.Options{AllowSecrets: *allowSecrets, TokensFile: *tokensFile, Instance: *instance, InstanceKey: instanceKey}), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, c := context.WithTimeout(context.Background(), 5*time.Second)
@@ -389,6 +396,11 @@ func export(args []string) {
 	}
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		log.Fatal(err)
+	}
+	for _, id := range ids {
+		if !format.SafeThreadID(id) {
+			log.Fatalf("refusing unsafe thread id %q: it would not name a file inside %s", id, *dir)
+		}
 	}
 	for _, id := range ids {
 		list, err := c.Thread(ctx, id)

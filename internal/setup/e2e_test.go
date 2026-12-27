@@ -2,8 +2,11 @@ package setup
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -125,7 +128,7 @@ func TestStopThroughTheCLI(t *testing.T) {
 	}
 	mustRun(t, bin, dir, "", "setup")
 	st, _ := localserver.LoadState(w.home)
-	if !localserver.Ours(st) {
+	if !localserver.Ours(w.home, st) {
 		t.Fatal("server not running after setup")
 	}
 
@@ -133,7 +136,7 @@ func TestStopThroughTheCLI(t *testing.T) {
 	if !strings.Contains(out, "Stopped the local handoff server") || !strings.Contains(out, "starts again") {
 		t.Fatalf("stop:\n%s", out)
 	}
-	if localserver.Ours(st) {
+	if localserver.Ours(w.home, st) {
 		t.Fatal("server still answering after stop")
 	}
 	if out := mustRun(t, bin, dir, "", "stop"); !strings.Contains(out, "not running") {
@@ -141,7 +144,32 @@ func TestStopThroughTheCLI(t *testing.T) {
 	}
 	// Stopping is not uninstalling: the next command starts it again.
 	mustRun(t, bin, dir, "", "inbox")
-	if st, _ = localserver.LoadState(w.home); !localserver.Ours(st) {
+	if st, _ = localserver.LoadState(w.home); !localserver.Ours(w.home, st) {
 		t.Fatal("server did not come back for the next command")
+	}
+}
+
+// A server we joined is not trusted with our filesystem: a thread id it
+// returns must not steer `export` outside the export directory.
+func TestExportRefusesUnsafeThreadID(t *testing.T) {
+	w := newWorld(t)
+	bin, _ := localserver.Executable()
+	evil := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Write([]byte(`{"threads":[{"id":"../escaped"}],"handoffs":[]}`))
+	}))
+	defer evil.Close()
+	t.Setenv("HANDOFF_URL", evil.URL)
+	t.Setenv("HANDOFF_TOKEN", "tttttttttttttttttttttttt")
+	dir := w.repo("victim")
+	out, err := run(t, bin, dir, "", "export", "-dir", "out")
+	if err == nil || !strings.Contains(out, "unsafe thread id") {
+		t.Fatalf("export: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escaped.md")); !os.IsNotExist(err) {
+		t.Fatal("export wrote outside its directory")
+	}
+	if out, err := run(t, bin, dir, "", "export", "-dir", "out", "../also-escaped"); err == nil {
+		t.Fatalf("unsafe id on the command line accepted:\n%s", out)
 	}
 }

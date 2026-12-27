@@ -4,8 +4,11 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +45,17 @@ type Options struct {
 	// a client can tell this server from another program on the same port
 	// before it sends a token. It is not a secret.
 	Instance string
+	// InstanceKey, when set, lets the server prove it is the one that holds
+	// the key: /v1/instance?nonce=N answers with InstanceProof(key, N). The
+	// id alone can be read and replayed by another program; the key cannot.
+	InstanceKey []byte
+}
+
+// InstanceProof is HMAC-SHA256(key, nonce) in hex.
+func InstanceProof(key []byte, nonce string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(nonce))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 type presence struct {
@@ -168,12 +182,16 @@ func New(st *store.Store, agentTokens map[string]string, opts Options) http.Hand
 	})
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
-	mux.HandleFunc("GET /v1/instance", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/instance", func(w http.ResponseWriter, r *http.Request) {
 		if s.opts.Instance == "" {
 			writeErr(w, http.StatusNotFound, "no instance id")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"instance": s.opts.Instance})
+		out := map[string]any{"instance": s.opts.Instance}
+		if nonce := r.URL.Query().Get("nonce"); nonce != "" && len(nonce) <= 128 && len(s.opts.InstanceKey) > 0 {
+			out["proof"] = InstanceProof(s.opts.InstanceKey, nonce)
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 	mux.Handle("GET /v1/whoami", s.auth(s.whoami))
 	mux.Handle("GET /v1/agents", s.auth(s.agents))

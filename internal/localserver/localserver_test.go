@@ -328,3 +328,46 @@ func TestEnsureStartFailureKeepsPort(t *testing.T) {
 		t.Fatalf("port drifted %d -> %d", st.Port, after.Port)
 	}
 }
+
+// The instance id is not a secret. A program that learned it and took the
+// port must still not be mistaken for our server.
+func TestEnsureStrangerReplaysInstanceID(t *testing.T) {
+	home := newHome(t)
+	st, err := Init(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	sawAuth := false
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", st.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sawAuth = sawAuth || r.Header.Get("Authorization") != ""
+		mu.Unlock()
+		fmt.Fprintf(w, `{"instance":%q,"proof":"%064x"}`, st.Instance, 0)
+	})}
+	go stranger.Serve(l)
+	defer stranger.Close()
+
+	if Ours(home, st) {
+		t.Fatal("a replayed instance id was accepted")
+	}
+	if err := Ensure(home); err != nil {
+		t.Fatal(err)
+	}
+	if moved, _ := LoadState(home); moved.Port == st.Port {
+		t.Fatalf("still on the impostor's port %d", st.Port)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sawAuth {
+		t.Fatal("a token was sent to the impostor")
+	}
+	fi, err := os.Stat(filepath.Join(home, "instance.key"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("instance.key: %v %v", fi, err)
+	}
+}
