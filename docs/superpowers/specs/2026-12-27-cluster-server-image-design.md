@@ -1,7 +1,7 @@
 # A published server image for a shared cluster
 
 Date: 2026-12-27
-Status: awaiting approval
+Status: approved and built
 
 ## Intent
 
@@ -186,8 +186,8 @@ kubectl -n handoff exec deploy/handoff -- /handoff revoke web
 Secret tokens:
 
 ```
-kubectl -n handoff create secret generic handoff-tokens \
-  --from-literal=tokens.txt="human=$(handoff token)"
+printf 'human=%s\n' "$(openssl rand -hex 24)" > tokens.txt
+kubectl -n handoff create secret generic handoff-tokens --from-file=tokens.txt
 kubectl apply -f handoff-secret-tokens.yaml
 kubectl -n handoff exec deploy/handoff -- /handoff invite web -offline
 # add the printed web=<token> line to the Secret, then send the invite
@@ -224,6 +224,18 @@ using sealed-secrets or similar add the line their own way.
   at release, and are attached to the release.
 - Secret-tokens mode takes two steps to add a developer; the goal was
   reworded to say so.
+
+## Changed during the build
+
+- `handoff revoke human` is refused, because the operator cannot be invited
+  back. `handoff token -name human -rotate` replaces the operator token.
+- `HANDOFF_PUBLIC_URL` stands in for `-url` only with a tokens file or
+  `-offline`. Opening a machine's own local server still needs an explicit
+  `-url`.
+- The release workflow publishes the image before it creates the release,
+  and uses the runner's `docker` CLI instead of third-party actions.
+- Health-check requests are not logged, and a tokens line with no `=` is
+  reported by position so a token cannot reach the log.
 
 ## Left to the builder
 
