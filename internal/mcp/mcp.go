@@ -20,7 +20,7 @@ import (
 	"github.com/dsandor/handoff/internal/store"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`

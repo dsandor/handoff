@@ -1,0 +1,33 @@
+# Example Ingress with TLS for the handoff server. Edit before applying:
+# the host (twice), the TLS secret, and the class your cluster uses.
+#
+# Agents wait for work by holding one request open for up to 10 minutes.
+# Whatever proxies this Ingress must allow a request to stay idle for at
+# least 600 seconds, or waiting agents are cut off early. Many controllers
+# default to about 60 seconds. For ingress-nginx, uncomment the two
+# annotations below; other controllers have their own setting.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: handoff
+  namespace: handoff
+  annotations: {}
+    # nginx.ingress.kubernetes.io/proxy-read-timeout: "660"
+    # nginx.ingress.kubernetes.io/proxy-send-timeout: "660"
+    # cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  # ingressClassName: nginx
+  tls:
+    - hosts: [handoff.example.internal]
+      secretName: handoff-tls
+  rules:
+    - host: handoff.example.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: handoff
+                port:
+                  name: http

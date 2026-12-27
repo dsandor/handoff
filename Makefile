@@ -8,4 +8,4 @@ install:
 test:
 	test -z "$$(gofmt -l .)" && go vet ./... && go test -race ./... && python3 -m unittest discover -s plugin/tests
 docker:
-	docker build --build-arg VERSION=$(VERSION) -t handoff:latest .
+	docker build --build-arg VERSION=$(VERSION) -t handoff:latest -t ghcr.io/dsandor/handoff:$(VERSION) .
