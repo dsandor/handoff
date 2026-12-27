@@ -94,9 +94,22 @@ func readOnly(err error) bool {
 	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)
 }
 
+// Rotate replaces name's token in a tokens file and returns the new one.
+func Rotate(tokensFile, name string) (string, error) {
+	token, err := localserver.RotateToken(tokensFile, name)
+	if readOnly(err) {
+		return "", fmt.Errorf("the tokens file is read-only; replace the %q line in the Secret instead (handoff token prints a new token)", name)
+	}
+	return token, err
+}
+
 // Revoke removes name from a tokens file, so the server stops accepting its
 // token on its next reload.
 func Revoke(tokensFile, name string) error {
+	// The operator cannot be invited back, so removing it would be one-way.
+	if name == "human" {
+		return errors.New("\"human\" is the operator and is not removed; to replace its token run: handoff token -name human -rotate")
+	}
 	err := localserver.RemoveToken(tokensFile, name)
 	if readOnly(err) {
 		return fmt.Errorf("the tokens file is read-only; remove the %q line from the Secret instead", name)

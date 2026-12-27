@@ -258,6 +258,7 @@ func tokenCmd(args []string) {
 	fs := flag.NewFlagSet("token", flag.ExitOnError)
 	name := fs.String("name", "", "print this name's existing token from the tokens file, without creating one")
 	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "tokens file to read with -name")
+	rotate := fs.Bool("rotate", false, "with -name: replace that name's token in the tokens file and print the new one")
 	_ = fs.Parse(args)
 	if *name == "" {
 		tok, err := localserver.NewToken()
@@ -270,6 +271,20 @@ func tokenCmd(args []string) {
 	if *tokensFile == "" {
 		fmt.Fprintln(os.Stderr, "handoff token: with -name, also pass -tokens-file <file> or set HANDOFF_TOKENS_FILE")
 		os.Exit(1)
+	}
+	if *rotate {
+		// Only the operator may be added this way; agents join by invite.
+		if _, ok := localserver.LookupToken(*tokensFile, *name); !ok && *name != "human" {
+			fmt.Fprintf(os.Stderr, "handoff token: no %q in %s; add an agent with: handoff invite %s\n", *name, *tokensFile, *name)
+			os.Exit(1)
+		}
+		tok, err := setup.Rotate(*tokensFile, *name)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "handoff token: "+err.Error())
+			os.Exit(1)
+		}
+		fmt.Println(tok)
+		return
 	}
 	tok, ok := localserver.LookupToken(*tokensFile, *name)
 	if !ok {
@@ -309,7 +324,13 @@ func serve(args []string) {
 	data := fs.String("data", envOr("HANDOFF_DATA", "handoffs.json"), "JSON file for persistence (empty = memory only)")
 	tokens := fs.String("tokens", os.Getenv("HANDOFF_TOKENS"), "agent tokens: name=token,name=token (prefer -tokens-file)")
 	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "file with one name=token per line; the name \"human\" is the operator")
-	initDefault, _ := strconv.ParseBool(os.Getenv("HANDOFF_INIT_TOKENS"))
+	initDefault := false
+	if v := os.Getenv("HANDOFF_INIT_TOKENS"); v != "" {
+		var err error
+		if initDefault, err = strconv.ParseBool(v); err != nil {
+			log.Fatalf("HANDOFF_INIT_TOKENS=%q is not a yes or no; use 1 or 0", v)
+		}
+	}
 	initTokens := fs.Bool("init-tokens", initDefault, "create the tokens file with an operator token if it does not exist (needs -tokens-file)")
 	allowSecrets := fs.Bool("allow-secrets", false, "do not reject handoffs that contain secret-looking text")
 	maxHops := fs.Int("max-hops", 60, "max handoffs in one task, counted across all its agents, before they must stop")

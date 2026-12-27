@@ -179,6 +179,64 @@ func InitTokens(tokensFile string) (created bool, err error) {
 	return true, f.Sync()
 }
 
+// RotateToken gives name a new token, replacing its line, or adding one if
+// the name is not in the file, and returns the token.
+func RotateToken(tokensFile, name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "=#\n\r\t ") {
+		return "", fmt.Errorf("bad agent name %q", name)
+	}
+	f, err := os.OpenFile(tokensFile, os.O_RDWR, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return "", err
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	token, err := NewToken()
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	done := false
+	for _, line := range strings.SplitAfter(string(b), "\n") {
+		if !tokenLineFor(line, name) {
+			lines = append(lines, line)
+			continue
+		}
+		if !done {
+			done = true
+			lines = append(lines, name+"="+token+"\n")
+		}
+	}
+	if !done {
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			lines = append(lines, "\n")
+		}
+		lines = append(lines, name+"="+token+"\n")
+	}
+	out := []byte(strings.Join(lines, ""))
+	if _, err := f.WriteAt(out, 0); err != nil {
+		return "", err
+	}
+	if err := f.Truncate(int64(len(out))); err != nil {
+		return "", err
+	}
+	return token, f.Sync()
+}
+
+// tokenLineFor reports whether line is the name=token entry for name.
+func tokenLineFor(line, name string) bool {
+	t := strings.TrimSpace(line)
+	n, _, ok := strings.Cut(t, "=")
+	return ok && !strings.HasPrefix(t, "#") && strings.TrimSpace(n) == name
+}
+
 var (
 	// ErrLastToken is returned when removing a name would leave the tokens
 	// file with no agents, which the server refuses to load.
@@ -218,8 +276,7 @@ func RemoveToken(tokensFile, name string) error {
 	}
 	var keep []string
 	for _, line := range strings.SplitAfter(string(b), "\n") {
-		t := strings.TrimSpace(line)
-		if n, _, ok := strings.Cut(t, "="); ok && !strings.HasPrefix(t, "#") && strings.TrimSpace(n) == name {
+		if tokenLineFor(line, name) {
 			continue
 		}
 		keep = append(keep, line)

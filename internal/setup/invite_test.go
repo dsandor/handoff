@@ -267,7 +267,7 @@ func TestInviteReadOnlyNamesOffline(t *testing.T) {
 
 func TestRevoke(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := os.WriteFile(file, []byte("human=x\nweb=w\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("ops=o\nweb=w\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Revoke(file, "web"); err != nil {
@@ -279,7 +279,7 @@ func TestRevoke(t *testing.T) {
 	if err := Revoke(file, "web"); err == nil || !strings.Contains(err.Error(), "no such name") {
 		t.Fatalf("second revoke: err = %v", err)
 	}
-	if err := Revoke(file, "human"); err == nil || !strings.Contains(err.Error(), "only name") {
+	if err := Revoke(file, "ops"); err == nil || !strings.Contains(err.Error(), "only name") {
 		t.Fatalf("last name: err = %v", err)
 	}
 }
@@ -289,5 +289,20 @@ func TestRevokeReadOnly(t *testing.T) {
 	err := Revoke(file, "web")
 	if err == nil || !strings.Contains(err.Error(), "read-only") || !strings.Contains(err.Error(), "Secret") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The operator cannot be invited again, so removing it would be one-way.
+func TestRevokeRefusesOperator(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("human=x\nweb=w\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Revoke(file, "human")
+	if err == nil || !strings.Contains(err.Error(), "token -name human -rotate") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, ok := localserver.LookupToken(file, "human"); !ok {
+		t.Fatal("human was removed")
 	}
 }

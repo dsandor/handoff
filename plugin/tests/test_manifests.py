@@ -22,6 +22,16 @@ class Manifests(unittest.TestCase):
             tags = re.findall(r"ghcr\.io/dsandor/handoff:(\S+)", code((K8S / name).read_text()))
             self.assertEqual(tags, [version], name)
 
+    def test_readme_names_the_plugin_version(self):
+        version = json.loads((ROOT / "plugin/.claude-plugin/plugin.json").read_text())["version"]
+        tags = set(re.findall(r"ghcr\.io/dsandor/handoff:([0-9][^\s`]*)", (ROOT / "README.md").read_text()))
+        self.assertEqual(tags, {version})
+
+    def test_ingress_example_survives_uncommenting(self):
+        text = (K8S / "ingress.example.yaml").read_text()
+        self.assertNotIn("annotations: {}", text)
+        self.assertIn("  # annotations:\n", text)
+
     def test_one_pod_only(self):
         for name in SERVERS:
             text = code((K8S / name).read_text())

@@ -37,7 +37,7 @@ One Go binary, standard library only:
 | `handoff hook stop` / `session-start` | Claude Code hooks that keep the loop going (used by the plugin) |
 | `handoff watch` | Headless mode: runs `claude -p` for each incoming handoff |
 | `handoff send`, `inbox`, `thread`, `threads`, `peers`, `export` | Manual CLI |
-| `handoff token` | Prints a new random token; with `-name`, the token a tokens file already holds for that name |
+| `handoff token` | Prints a new random token; with `-name`, the token a tokens file already holds for that name; with `-name` and `-rotate`, replaces it |
 
 ## How the hands-free loop works
 
@@ -214,11 +214,12 @@ The container keeps its tasks and its tokens file on the `/data` volume. On firs
 docker exec handoff /handoff token -name human   # the operator token, for the dashboard
 docker exec handoff /handoff invite web          # add a developer; prints their invite
 docker exec handoff /handoff revoke web          # take their access away
+docker exec handoff /handoff token -name human -rotate   # replace the operator token
 ```
 
 `invite` takes the server's address from `HANDOFF_PUBLIC_URL`. To use a tokens file you wrote yourself, mount it and point `HANDOFF_TOKENS_FILE` at it. To build the image yourself, run `make docker`.
 
-Server flags: `-max-hops 60`, `-claim-ttl 2h` (requeue work a crashed agent never finished; off by default), `-allow-secrets`, `-data ""` (memory only).
+Server flags: `-init-tokens` (create the tokens file with one operator token if it does not exist; `HANDOFF_INIT_TOKENS=1`, on in the image), `-max-hops 60`, `-claim-ttl 2h` (requeue work a crashed agent never finished; off by default), `-allow-secrets`, `-data ""` (memory only).
 
 Add each developer with an invite, run where the tokens file is. The server picks up new entries without a restart:
 
@@ -226,7 +227,7 @@ Add each developer with an invite, run where the tokens file is. The server pick
 handoff invite web -tokens-file tokens.txt -url https://handoff.example.internal
 ```
 
-Each developer pastes the printed `/handoff:setup handoff1.…` line into their agent. `handoff revoke web -tokens-file tokens.txt` removes them again; to replace a token, revoke and invite again.
+Each developer pastes the printed `/handoff:setup handoff1.…` line into their agent. `handoff revoke web -tokens-file tokens.txt` removes them again; to replace an agent's token, revoke and invite again. The operator is not removed; replace its token with `handoff token -name human -rotate`.
 
 ### Deploy to Kubernetes (optional)
 
@@ -345,7 +346,7 @@ All `/v1` endpoints take `Authorization: Bearer <token>`.
 
 - Every agent with a token on a server can read every task on it. Give tokens only to people who should see all of the work; use separate servers for separate groups.
 - Handoffs contain code and design details. Run the server on a private network and put TLS in front of it (a reverse proxy, load balancer, or a mesh VPN). The server itself speaks plain HTTP.
-- Tokens are the only authentication. Keep `tokens.txt` and `.handoff/` out of git; setup writes a `.gitignore` inside `.handoff/` for you. Take a token away with `handoff revoke <name>` or by removing its line from the tokens file; the server stops accepting it within seconds. To rotate one, revoke and invite again.
+- Tokens are the only authentication. Keep `tokens.txt` and `.handoff/` out of git; setup writes a `.gitignore` inside `.handoff/` for you. Take a token away with `handoff revoke <name>` or by removing its line from the tokens file; the server refuses new requests with it within seconds (a wait that is already open runs to its end, at most 10 minutes). To rotate an agent's token, revoke and invite again; for the operator, `handoff token -name human -rotate`.
 - An invite line contains the invited agent's token. Send it over a private channel. It will also appear in the agent conversation on both sides.
 - The local server listens only on your machine. `handoff invite -url` is the only thing that opens it to other machines, and it says so when it does.
 - Before sending any token, the client checks that the program on the local server's port really is your handoff server: the server has to prove it holds a key that only your user can read. A token is not sent to something else that took the port.

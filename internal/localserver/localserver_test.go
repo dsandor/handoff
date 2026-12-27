@@ -442,3 +442,26 @@ func TestRemoveTokenUnknown(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestRotateToken(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("# c\nhuman=old\nweb=w\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := RotateToken(file, "human")
+	if err != nil || len(tok) != 48 {
+		t.Fatalf("token = %q, %v", tok, err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# c\nhuman="+tok+"\nweb=w\n" {
+		t.Fatalf("file = %q", b)
+	}
+	// A name that is not there is added: this is how a lost operator
+	// token comes back.
+	tok, err = RotateToken(file, "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LookupToken(file, "ops"); !ok || got != tok {
+		t.Fatalf("ops = %q, %v", got, ok)
+	}
+}

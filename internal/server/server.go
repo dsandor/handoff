@@ -83,14 +83,21 @@ type srv struct {
 // are skipped. A token must be at least 16 characters.
 func ParseTokens(lines []string) (map[string]string, error) {
 	agents := map[string]string{}
+	entry := 0
 	for _, pair := range lines {
 		pair = strings.TrimSpace(pair)
 		if pair == "" || strings.HasPrefix(pair, "#") {
 			continue
 		}
+		entry++
 		name, tok, ok := strings.Cut(pair, "=")
 		name, tok = strings.TrimSpace(name), strings.TrimSpace(tok)
-		if !ok || name == "" || len(tok) < 16 {
+		if !ok {
+			// Without "=" the whole line may be a token, so it is not
+			// repeated: this error is logged.
+			return nil, fmt.Errorf("bad token entry %d: no \"=\"; want name=token", entry)
+		}
+		if name == "" || len(tok) < 16 {
 			return nil, fmt.Errorf("bad token entry for %q: want name=token with a token of at least 16 characters (use `handoff token`)", name)
 		}
 		agents[name] = tok
@@ -437,7 +444,8 @@ func logRequests(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		h.ServeHTTP(w, r)
-		if r.Header.Get("X-Handoff-Client") != "dashboard" {
+		// Health checks arrive every few seconds and would bury the rest.
+		if r.Header.Get("X-Handoff-Client") != "dashboard" && r.URL.Path != "/healthz" {
 			log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
 		}
 	})

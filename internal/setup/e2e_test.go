@@ -270,9 +270,22 @@ func TestClusterServerThroughTheCLI(t *testing.T) {
 	if code != 401 {
 		t.Fatalf("revoked token still accepted: status %d", code)
 	}
-	if out, err := run(t, bin, dir, "", "revoke", "human"); err == nil || !strings.Contains(out, "only name") {
-		t.Fatalf("revoking the last name: %v\n%s", err, out)
+	if out, err := run(t, bin, dir, "", "revoke", "human"); err == nil || !strings.Contains(out, "-rotate") {
+		t.Fatalf("revoking the operator: %v\n%s", err, out)
 	}
+	rotated := strings.TrimSpace(mustRun(t, bin, dir, "", "token", "-name", "human", "-rotate"))
+	if rotated == human || len(rotated) != 48 {
+		t.Fatalf("rotated token = %q", rotated)
+	}
+	code = 200
+	for i := 0; i < 60 && code != 401; i++ {
+		time.Sleep(50 * time.Millisecond)
+		code = whoamiStatus(url, human)
+	}
+	if code != 401 || whoamiStatus(url, rotated) != 200 {
+		t.Fatalf("after rotating: old token status %d, new token status %d", code, whoamiStatus(url, rotated))
+	}
+	human = rotated
 
 	before, _ := os.ReadFile(file)
 	out = mustRun(t, bin, dir, "", "invite", "api", "-offline")
