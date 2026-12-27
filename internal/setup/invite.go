@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/dsandor/handoff/internal/config"
 	"github.com/dsandor/handoff/internal/localserver"
@@ -76,98 +77,148 @@ type InviteOptions struct {
 	Name       string    // the new agent's name
 	URL        string    // -url: address the peer's machine can reach
 	TokensFile string    // -tokens-file: a server you run yourself
+	Offline    bool      // -offline: write nothing; print the line for the tokens Secret
 	Out        io.Writer // warnings
+}
+
+// InviteResult is what CreateInvite produced.
+type InviteResult struct {
+	Line       string // the handoff1.… invite; a secret
+	SecretLine string // offline, new name: the name=token line to add to the tokens file
+	Existing   bool   // offline: the name was already in the tokens file
+}
+
+// readOnly reports whether err says a file could not be written because of
+// its permissions or a read-only mount, as with a mounted Secret.
+func readOnly(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
+// Revoke removes name from a tokens file, so the server stops accepting its
+// token on its next reload.
+func Revoke(tokensFile, name string) error {
+	err := localserver.RemoveToken(tokensFile, name)
+	if readOnly(err) {
+		return fmt.Errorf("the tokens file is read-only; remove the %q line from the Secret instead", name)
+	}
+	return err
 }
 
 // CreateInvite adds an agent to the server's tokens file and returns the
 // invite line for it. For this machine's own server, passing URL is what
 // opens it to other machines; without it a loopback-only server refuses.
-func CreateInvite(o InviteOptions) (string, error) {
+func CreateInvite(o InviteOptions) (InviteResult, error) {
+	var none InviteResult
 	name, err := CleanName(o.Name)
 	if err != nil || name != o.Name {
-		return "", fmt.Errorf("%q is not a usable agent name; use lower-case letters, digits and dashes", o.Name)
+		return none, fmt.Errorf("%q is not a usable agent name; use lower-case letters, digits and dashes", o.Name)
 	}
 	if o.URL != "" {
 		if err := checkURL(o.URL); err != nil {
-			return "", err
+			return none, err
 		}
 	}
-	dir, err := projectDir(o.Dir)
-	if err != nil {
-		return "", err
+	// A server someone runs themselves, often in a container: there may be
+	// no project here at all, so its settings only add the peer name.
+	var cfg config.Config
+	cfgErr := errors.New("no project")
+	dir, dirErr := projectDir(o.Dir)
+	if dirErr == nil {
+		cfg, cfgErr = config.Load(dir)
 	}
-	cfg, cfgErr := config.Load(dir)
+	peer := ""
+	if cfgErr == nil {
+		peer = cfg.Name
+	}
+	public := strings.TrimRight(o.URL, "/")
+
+	if o.Offline {
+		if o.URL == "" {
+			return none, errors.New("with -offline, also pass -url <address of the server>")
+		}
+		if o.TokensFile != "" {
+			if token, ok := localserver.LookupToken(o.TokensFile, name); ok {
+				return InviteResult{Line: Encode(Invite{URL: public, Token: token, Name: name, Peer: peer}), Existing: true}, nil
+			}
+		}
+		token, err := localserver.NewToken()
+		if err != nil {
+			return none, err
+		}
+		return InviteResult{Line: Encode(Invite{URL: public, Token: token, Name: name, Peer: peer}), SecretLine: name + "=" + token}, nil
+	}
 
 	if o.TokensFile != "" {
 		if o.URL == "" {
-			return "", errors.New("with -tokens-file, also pass -url <address of that server>")
+			return none, errors.New("with -tokens-file, also pass -url <address of that server>")
 		}
 		if _, err := os.Stat(o.TokensFile); err != nil {
-			return "", err
+			return none, err
 		}
 		token, _, err := localserver.AddToken(o.TokensFile, name)
+		if readOnly(err) {
+			return none, errors.New("the tokens file is read-only; rerun with -offline to print the line to add to the Secret")
+		}
 		if err != nil {
-			return "", err
+			return none, err
 		}
-		inv := Invite{URL: strings.TrimRight(o.URL, "/"), Token: token, Name: name}
-		if cfgErr == nil {
-			inv.Peer = cfg.Name
-		}
-		return Encode(inv), nil
+		return InviteResult{Line: Encode(Invite{URL: public, Token: token, Name: name, Peer: peer})}, nil
 	}
 
+	if dirErr != nil {
+		return none, dirErr
+	}
 	if cfgErr != nil || !cfg.Local {
-		return "", errors.New("this project does not use a local handoff server; run /handoff:setup here first, or pass -tokens-file and -url for a server you run yourself")
+		return none, errors.New("this project does not use a local handoff server; run /handoff:setup here first, or pass -tokens-file and -url for a server you run yourself")
 	}
 	home, err := config.Home()
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	st, err := localserver.LoadState(home)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	agents, err := localserver.Agents(home)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	if owner, ok := agents[name]; ok {
-		return "", fmt.Errorf("the name %q belongs to the project at %s; pick another name for the invite", name, owner)
+		return none, fmt.Errorf("the name %q belongs to the project at %s; pick another name for the invite", name, owner)
 	}
-	public := strings.TrimRight(o.URL, "/")
 	if public == "" {
 		public = st.PublicURL
 	}
 	if public == "" {
-		return "", errors.New("the local server only listens on this machine, so another machine cannot reach it. Rerun with -url <address your coworker can reach>, for example -url http://<this machine's address>:" + fmt.Sprint(st.Port) + "; that opens the server to other machines")
+		return none, errors.New("the local server only listens on this machine, so another machine cannot reach it. Rerun with -url <address your coworker can reach>, for example -url http://<this machine's address>:" + fmt.Sprint(st.Port) + "; that opens the server to other machines")
 	}
 	if st.Listen != "" || st.PublicURL != public {
 		opening := st.Listen != ""
 		if err := localserver.Stop(home); err != nil {
-			return "", err
+			return none, err
 		}
 		st.Listen, st.PublicURL, st.PID = "", public, 0
 		if err := localserver.SaveState(home, st); err != nil {
-			return "", err
+			return none, err
 		}
 		if opening && o.Out != nil {
 			fmt.Fprintln(o.Out, "Warning: the server now accepts connections from other machines over plain HTTP.")
 		}
 	}
 	if err := localserver.Ensure(home); err != nil {
-		return "", err
+		return none, err
 	}
 	token, _, err := localserver.AddToken(localserver.TokensPath(home), name)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	if cfg.Peer == "" {
 		cfg.Peer = name
 		if err := config.Save(dir, cfg); err != nil {
-			return "", err
+			return none, err
 		}
 	}
-	return Encode(Invite{URL: public, Token: token, Name: name, Peer: cfg.Name}), nil
+	return InviteResult{Line: Encode(Invite{URL: public, Token: token, Name: name, Peer: cfg.Name})}, nil
 }
 
 // Join sets the project up from an invite. Nothing is written unless the

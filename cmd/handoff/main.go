@@ -232,7 +232,7 @@ func inviteCmd(args []string) {
 		os.Exit(1)
 	}
 	fmt.Println("Send this line to your coworker. It contains their token; treat it as a secret.")
-	fmt.Println("  /handoff:setup " + inv)
+	fmt.Println("  /handoff:setup " + inv.Line)
 }
 
 func serve(args []string) {
