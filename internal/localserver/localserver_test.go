@@ -371,3 +371,74 @@ func TestEnsureStrangerReplaysInstanceID(t *testing.T) {
 		t.Fatalf("instance.key: %v %v", fi, err)
 	}
 }
+
+func TestInitTokensCreatesOnce(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	created, err := InitTokens(file)
+	if err != nil || !created {
+		t.Fatalf("first call: created=%v err=%v", created, err)
+	}
+	fi, err := os.Stat(file)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", fi.Mode(), err)
+	}
+	b, _ := os.ReadFile(file)
+	toks := parseTokens(b)
+	if len(toks) != 1 || len(toks["human"]) != 48 || !strings.HasSuffix(string(b), "\n") {
+		t.Fatalf("file = %q", b)
+	}
+	created, err = InitTokens(file)
+	if err != nil || created {
+		t.Fatalf("second call: created=%v err=%v", created, err)
+	}
+	if again, _ := os.ReadFile(file); string(again) != string(b) {
+		t.Fatal("an existing tokens file was changed")
+	}
+
+	empty := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := InitTokens(empty); err != nil || created {
+		t.Fatalf("empty file: created=%v err=%v", created, err)
+	}
+	if b, _ := os.ReadFile(empty); len(b) != 0 {
+		t.Fatalf("an empty tokens file was filled: %q", b)
+	}
+}
+
+func TestRemoveToken(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("# c\nweb=a\n\nweb2=b\nhuman=c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveToken(file, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# c\n\nweb2=b\nhuman=c\n" {
+		t.Fatalf("file = %q", b)
+	}
+}
+
+func TestRemoveTokenLast(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("# only\nhuman=c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveToken(file, "human"); err != ErrLastToken {
+		t.Fatalf("err = %v", err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# only\nhuman=c\n" {
+		t.Fatalf("file = %q", b)
+	}
+}
+
+func TestRemoveTokenUnknown(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("web=a\nhuman=c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveToken(file, "we"); err != ErrNoSuchName {
+		t.Fatalf("err = %v", err)
+	}
+}
