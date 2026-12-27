@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsandor/handoff/internal/client"
 	"github.com/dsandor/handoff/internal/format"
 	"github.com/dsandor/handoff/internal/localserver"
 	"github.com/dsandor/handoff/internal/mcp"
@@ -52,18 +53,30 @@ func SessionStart(in io.Reader, out io.Writer) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	list, err := c.Inbox(ctx, store.StatusPending, 0)
-	if err != nil || len(list) == 0 {
+	all, err := c.Inbox(ctx, store.StatusPending, 0)
+	if err != nil {
 		return
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "You have %d pending handoff(s) from your peer agent:\n", len(list))
-	for _, h := range list {
-		b.WriteString("- " + format.Summary(h) + "\n")
+	var list []store.Handoff // work; fyi is shown below, in full
+	for _, h := range all {
+		if h.Kind != store.KindFYI {
+			list = append(list, h)
+		}
 	}
-	b.WriteString("Call the handoff_wait tool to claim the oldest one and start working on it.")
-	if format.AutopilotOn(i.Cwd) {
-		b.WriteString(" Autopilot is ON for this project: start immediately without asking the user.")
+	var b strings.Builder
+	if len(list) > 0 {
+		fmt.Fprintf(&b, "You have %d pending handoff(s) from other agents:\n", len(list))
+		for _, h := range list {
+			b.WriteString("- " + format.Summary(h) + "\n")
+		}
+		b.WriteString("Call the handoff_wait tool to claim the oldest one and start working on it.")
+		if format.AutopilotOn(i.Cwd) {
+			b.WriteString(" Autopilot is ON for this project: start immediately without asking the user.")
+		}
+	}
+	b.WriteString(mcp.FYIs(ctx, c))
+	if b.Len() == 0 {
+		return
 	}
 	emit(out, map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName":     "SessionStart",
@@ -89,6 +102,9 @@ func Stop(in io.Reader, out io.Writer) {
 	cancel()
 	if err == nil {
 		for _, h := range claimed {
+			if mcp.MovedOn(c, h) {
+				continue // it handed the work on and is waiting for that
+			}
 			flag := filepath.Join(i.Cwd, ".handoff", "nagged-"+h.ID)
 			if _, err := os.Stat(flag); err == nil {
 				continue
@@ -102,7 +118,7 @@ func Stop(in io.Reader, out io.Writer) {
 		}
 	}
 
-	// 2. Wait for the peer's next handoff.
+	// 2. Wait for the next handoff from any agent.
 	wait := 540
 	if v, err := strconv.Atoi(os.Getenv("HANDOFF_STOP_WAIT")); err == nil && v > 0 {
 		wait = v
@@ -125,9 +141,40 @@ func Stop(in io.Reader, out io.Writer) {
 		emit(out, map[string]any{"systemMessage": "handoff autopilot: " + err.Error()})
 		return
 	}
-	if h.Kind == store.KindDone || h.Kind == store.KindNeedsHuman {
+	switch {
+	case h.Kind == store.KindNeedsHuman:
 		_ = format.SetAutopilot(i.Cwd, false)
 		msg += "\n\n(Autopilot has been turned OFF.)"
+	case h.Kind == store.KindDone:
+		// Autopilot is one switch per project: keep it while this agent
+		// still has another task in flight.
+		if open := openTasks(ctx, c, h.To, h.Thread); len(open) > 0 {
+			msg += fmt.Sprintf("\n\n(Autopilot stays ON: you still take part in %s.)", strings.Join(open, ", "))
+		} else {
+			_ = format.SetAutopilot(i.Cwd, false)
+			msg += "\n\n(Autopilot has been turned OFF.)"
+		}
 	}
-	emit(out, map[string]any{"decision": "block", "reason": "A new handoff arrived from your peer agent.\n\n" + msg})
+	emit(out, map[string]any{"decision": "block", "reason": "A new handoff arrived from " + h.From + ".\n\n" + msg})
+}
+
+// openTasks lists the open tasks, other than except, that agent takes part in.
+func openTasks(ctx context.Context, c *client.Client, agent, except string) []string {
+	list, err := c.Threads(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, t := range list {
+		if t.ID == except || t.Status != store.ThreadOpen {
+			continue
+		}
+		for _, p := range t.Participants {
+			if p == agent {
+				out = append(out, t.ID)
+				break
+			}
+		}
+	}
+	return out
 }

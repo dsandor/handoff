@@ -93,7 +93,7 @@ func main() {
 			log.Fatal(err)
 		}
 		for _, t := range list {
-			fmt.Printf("%s [%s] hop %d/%d %s: %s\n", t.ID, t.Status, t.Hop, t.MaxHops, strings.Join(t.Participants, "<->"), t.Title)
+			fmt.Println(format.ThreadLine(t))
 		}
 	case "peers":
 		list, err := mustClient().Agents(context.Background())
@@ -242,7 +242,7 @@ func serve(args []string) {
 	tokens := fs.String("tokens", os.Getenv("HANDOFF_TOKENS"), "agent tokens: name=token,name=token (prefer -tokens-file)")
 	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "file with one name=token per line; the name \"human\" is the operator")
 	allowSecrets := fs.Bool("allow-secrets", false, "do not reject handoffs that contain secret-looking text")
-	maxHops := fs.Int("max-hops", 30, "max back-and-forths in one thread before agents must stop")
+	maxHops := fs.Int("max-hops", 60, "max handoffs in one task, counted across all its agents, before they must stop")
 	claimTTL := fs.Duration("claim-ttl", 0, "requeue claims older than this (0 = never)")
 	instance := fs.String("instance", "", "id served at /v1/instance so clients can recognise this server (set by `handoff setup`)")
 	instanceKeyFile := fs.String("instance-key-file", "", "file holding the key this server proves itself with at /v1/instance (set by `handoff setup`)")
@@ -325,8 +325,9 @@ func watchCmd(args []string) {
 
 func send(args []string) {
 	fs := flag.NewFlagSet("send", flag.ExitOnError)
-	to := fs.String("to", "", "recipient (default: this project's peer)")
-	kind := fs.String("kind", "request", "request|response|question|done|needs_human")
+	to := fs.String("to", "", "recipient; `all` for kind=fyi (default: the sender of -reply-to, else this project's peer)")
+	kind := fs.String("kind", "request", "request|response|verified|answer|question|fyi|done|needs_human")
+	inThread := fs.String("thread", "", "id of an existing task to post into")
 	title := fs.String("title", "", "title")
 	bodyFile := fs.String("body-file", "-", "markdown body file (- = stdin)")
 	replyTo := fs.String("reply-to", "", "handoff id being answered")
@@ -342,10 +343,11 @@ func send(args []string) {
 		log.Fatal(err)
 	}
 	c, cfg := connect()
-	if *to == "" {
-		*to = cfg.Peer
+	rcpt, err := mcp.ResolveTo(context.Background(), c, *to, *replyTo, *inThread, cfg.Peer)
+	if err != nil {
+		log.Fatal(err)
 	}
-	h, err := c.Send(context.Background(), store.Handoff{To: *to, Kind: *kind, Title: *title, Body: string(body), ReplyTo: *replyTo})
+	h, err := c.Send(context.Background(), store.Handoff{To: rcpt, Kind: *kind, Title: *title, Body: string(body), ReplyTo: *replyTo, Thread: *inThread})
 	if err != nil {
 		log.Fatal(err)
 	}

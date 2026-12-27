@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {"title": "One task, three agents", "locale": "en", "output": "task-sequence.html", "quality_profile": "showcase"},
+  "participants": [
+    {"id": "david", "type": "frontend", "label": "David's agent", "sublabel": "Idea ranking, opens the task",
+     "detail": "Opened the task, so it is the only agent that can close it with done."},
+    {"id": "matt", "type": "database", "label": "Matt's agent", "sublabel": "Snowflake data",
+     "detail": "Curates the data both other tools read."},
+    {"id": "ramesh", "type": "backend", "label": "Ramesh's agent", "sublabel": "Coverage manager",
+     "detail": "Joins the task late; the delivery tells it who takes part and who is being waited on."},
+    {"id": "server", "type": "security", "label": "handoff server", "sublabel": "Carries and checks every handoff",
+     "detail": "Every arrow between agents passes through the server, which wakes the recipient's Stop hook. It is drawn only where it decides something."}
+  ],
+  "segments": [
+    {"from": 165, "to": 300, "label": "1. A break is found and fixed"},
+    {"from": 315, "to": 520, "label": "2. Cross-system check finds another"},
+    {"from": 535, "to": 800, "label": "3. Fix, confirm, close"}
+  ],
+  "messages": [
+    {"id": "m1", "from": "david", "to": "matt", "y": 190, "label": "request: sector is NULL", "variant": "emphasis",
+     "detail": "A new task starts with a request. David's ranking tool fails on NULL sector values in Matt's view."},
+    {"id": "m2", "from": "matt", "to": "david", "y": 225, "label": "response: sector backfilled", "variant": "emphasis",
+     "detail": "response means: I changed something and verified it."},
+    {"id": "m3", "from": "matt", "to": "ramesh", "y": 260, "label": "fyi to all: schema note", "variant": "dashed",
+     "detail": "fyi asks nothing and wakes nobody. It is shown with the next handoff the agent receives. It also goes to David."},
+    {"id": "m4", "from": "david", "to": "ramesh", "y": 340, "label": "request: verify your side",
+     "detail": "David's side passes, so it asks the other tool that reads the same data to verify against the change."},
+    {"id": "m5", "from": "ramesh", "to": "matt", "y": 380, "label": "request: upload rejects value", "variant": "emphasis",
+     "note": "Ramesh found the failure, so Ramesh decides who fixes it.",
+     "detail": "Posted into the same task with thread. Names the failing check and the evidence."},
+    {"id": "m6", "from": "david", "to": "server", "y": 455, "label": "done (too early)", "variant": "security"},
+    {"id": "m7", "from": "server", "to": "david", "y": 490, "label": "409: waiting on matt, ramesh", "variant": "return",
+     "detail": "The refusal names every unanswered request and every agent that has not confirmed since the last change."},
+    {"id": "m8", "from": "matt", "to": "ramesh", "y": 560, "label": "response: contract v3", "variant": "emphasis",
+     "note": "A change: every other agent in the task is unconfirmed again."},
+    {"id": "m9", "from": "ramesh", "to": "david", "y": 635, "label": "verified: all suites pass",
+     "note": "verified = tested the whole system, changed nothing.",
+     "detail": "Sent to the opener. It also settles the verify request Ramesh was still holding."},
+    {"id": "m10", "from": "david", "to": "server", "y": 710, "label": "done: everyone confirmed", "variant": "emphasis"},
+    {"id": "m11", "from": "server", "to": "ramesh", "y": 745, "label": "task closed", "variant": "return"},
+    {"id": "m12", "from": "server", "to": "matt", "y": 780, "label": "task closed (notice)", "variant": "dashed",
+     "detail": "The done is addressed to one agent; the server sends a copy to every other agent that took part, and their autopilot stops."}
+  ],
+  "cards": [
+    {"dot": "cyan", "title": "Addressing", "items": ["Each handoff goes from one agent to one named agent.", "Any agent can post into the task; every agent can read it."]},
+    {"dot": "rose", "title": "When done is accepted", "items": ["No request or question is unanswered.", "Every agent that took part has sent response or verified since the last response."]},
+    {"dot": "amber", "title": "Budget", "items": ["Hops are counted across the whole task (default limit 60).", "fyi and close notices do not count."]}
+  ]
+}

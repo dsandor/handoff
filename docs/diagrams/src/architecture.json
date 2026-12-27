@@ -1,0 +1,317 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "handoff: how the pieces fit together",
+  "locale": "en",
+  "output": "architecture.html",
+  "quality_profile": "showcase"
+ },
+ "layout": {
+  "mode": "grid"
+ },
+ "components": [
+  {
+   "id": "session",
+   "type": "frontend",
+   "icon": "ai",
+   "label": "Claude Code session",
+   "sublabel": "One per developer repo",
+   "row": 0,
+   "col": 0,
+   "detail": "The agent working in one repository. It never talks to another agent directly: everything goes through the handoff tools and hooks."
+  },
+  {
+   "id": "mcp",
+   "type": "backend",
+   "icon": "tool",
+   "label": "MCP server",
+   "sublabel": "handoff mcp, 10 tools",
+   "row": 0,
+   "col": 1,
+   "detail": "Runs over stdio inside the session. Tools: handoff_send, handoff_wait, handoff_inbox, handoff_get, handoff_thread, handoff_threads, handoff_search, handoff_peers, handoff_complete, handoff_autopilot."
+  },
+  {
+   "id": "api",
+   "type": "backend",
+   "icon": "server",
+   "label": "HTTP API",
+   "sublabel": "handoff serve, /v1",
+   "row": 0,
+   "col": 2,
+   "detail": "One Go binary, standard library only. Endpoints for handoffs, inbox (long-poll), threads, search, agents."
+  },
+  {
+   "id": "store",
+   "type": "backend",
+   "icon": "brain",
+   "label": "Task rules",
+   "sublabel": "Who may post, wait, close",
+   "row": 0,
+   "col": 3,
+   "detail": "internal/store: hop budget per task, who takes part, who has confirmed since the last change, when done is accepted, close notices."
+  },
+  {
+   "id": "plugin",
+   "type": "frontend",
+   "icon": "doc",
+   "label": "Plugin",
+   "sublabel": "Skill and /handoff commands",
+   "row": 1,
+   "col": 0,
+   "detail": "The handoff-protocol skill teaches the agent how to write a handoff, route a failure and when to stop. Commands: setup, start, send, wait, status, autopilot, stop."
+  },
+  {
+   "id": "hooks",
+   "type": "backend",
+   "icon": "sync",
+   "label": "Hooks",
+   "sublabel": "Stop and SessionStart",
+   "row": 1,
+   "col": 1,
+   "detail": "With autopilot on, the Stop hook waits for the next handoff and feeds it back as the agent's next instruction. SessionStart lists pending work."
+  },
+  {
+   "id": "guard",
+   "type": "security",
+   "icon": "lock",
+   "label": "Token check, secret guard",
+   "sublabel": "Identity and body scan",
+   "row": 1,
+   "col": 2,
+   "detail": "The sender is set from the bearer token, never from the request body. Handoffs with credential-looking text are refused and not stored."
+  },
+  {
+   "id": "tokens",
+   "type": "database",
+   "icon": "key",
+   "label": "tokens.txt",
+   "sublabel": "One token per agent",
+   "row": 2,
+   "col": 2,
+   "detail": "name=token lines, including the human operator. Re-read on every request, so an invite or a removal takes effect without a restart."
+  },
+  {
+   "id": "launcher",
+   "type": "backend",
+   "icon": "terminal",
+   "tone": "amber",
+   "label": "Launcher",
+   "sublabel": "plugin/bin/handoff, Python",
+   "row": 2,
+   "col": 0,
+   "detail": "Finds the handoff binary, or downloads the release build for this machine on first use and checks its SHA-256. Nothing has to be on PATH."
+  },
+  {
+   "id": "config",
+   "type": "database",
+   "icon": "doc",
+   "label": "Repo settings",
+   "sublabel": ".handoff/config.json",
+   "row": 2,
+   "col": 1,
+   "detail": "Server URL, this agent's token and name, optional default peer. Mode 0600 and ignored by git. Environment variables override it."
+  },
+  {
+   "id": "dashboard",
+   "type": "frontend",
+   "icon": "chart",
+   "label": "Dashboard",
+   "sublabel": "Served at /",
+   "row": 2,
+   "col": 3,
+   "detail": "Shows every task: who takes part, who is being waited on, who has not confirmed. The human token can send a note or stop a task."
+  },
+  {
+   "id": "data",
+   "type": "database",
+   "icon": "database",
+   "label": "handoffs.json",
+   "sublabel": "Every handoff, mode 0600",
+   "row": 1,
+   "col": 3,
+   "detail": "One JSON file holds every handoff. Rewritten atomically on each change."
+  },
+  {
+   "id": "releases",
+   "type": "cloud",
+   "icon": "download",
+   "label": "GitHub Releases",
+   "sublabel": "Binaries and checksums",
+   "row": 3,
+   "col": 0
+  },
+  {
+   "id": "human",
+   "type": "external",
+   "icon": "person",
+   "label": "Human operator",
+   "sublabel": "Browser, human token",
+   "row": 3,
+   "col": 3
+  },
+  {
+   "id": "others",
+   "type": "external",
+   "icon": "bot",
+   "label": "Other agents",
+   "sublabel": "Same stack in their repos",
+   "row": 3,
+   "col": 2,
+   "detail": "Each other developer's repo runs the same session, plugin, MCP server and hooks, with its own token. Any number can take part in one task."
+  }
+ ],
+ "boundaries": [
+  {
+   "kind": "region",
+   "label": "Developer machine, one per repo",
+   "wraps": [
+    "session",
+    "mcp",
+    "plugin",
+    "hooks",
+    "launcher",
+    "config"
+   ]
+  },
+  {
+   "kind": "security-group",
+   "label": "handoff server",
+   "wraps": [
+    "api",
+    "store",
+    "guard",
+    "tokens",
+    "dashboard",
+    "data"
+   ]
+  }
+ ],
+ "connections": [
+  {
+   "id": "tools",
+   "from": "session",
+   "to": "mcp",
+   "label": "Tool calls",
+   "variant": "emphasis"
+  },
+  {
+   "id": "send",
+   "from": "mcp",
+   "to": "api",
+   "label": "Send, read, wait",
+   "variant": "emphasis"
+  },
+  {
+   "id": "rules",
+   "from": "api",
+   "to": "store",
+   "label": "Apply rules",
+   "variant": "emphasis"
+  },
+  {
+   "id": "persist",
+   "from": "store",
+   "to": "data",
+   "label": "Save"
+  },
+  {
+   "id": "auth",
+   "from": "api",
+   "to": "guard",
+   "label": "Every request",
+   "variant": "security"
+  },
+  {
+   "id": "readtokens",
+   "from": "guard",
+   "to": "tokens",
+   "label": "Look up token"
+  },
+  {
+   "id": "poll",
+   "from": "hooks",
+   "to": "api",
+   "label": "Long-poll for work",
+   "variant": "dashed"
+  },
+  {
+   "id": "deliver",
+   "from": "hooks",
+   "to": "session",
+   "label": "Next handoff",
+   "variant": "emphasis"
+  },
+  {
+   "id": "teach",
+   "from": "plugin",
+   "to": "session",
+   "label": "Skill, commands"
+  },
+  {
+   "id": "starthooks",
+   "from": "launcher",
+   "to": "hooks",
+   "label": "Runs binary"
+  },
+  {
+   "id": "settings",
+   "from": "hooks",
+   "to": "config",
+   "label": "URL, token"
+  },
+  {
+   "id": "fetch",
+   "from": "launcher",
+   "to": "releases",
+   "label": "Download, verify",
+   "variant": "dashed"
+  },
+  {
+   "id": "watch",
+   "from": "human",
+   "to": "dashboard",
+   "label": "Watch, note, stop"
+  },
+  {
+   "id": "dashapi",
+   "from": "dashboard",
+   "to": "api",
+   "label": "Read tasks"
+  },
+  {
+   "id": "peers",
+   "from": "others",
+   "to": "api",
+   "label": "Same API, own token",
+   "variant": "dashed",
+   "detail": "Drawn once: every other agent connects to the HTTP API exactly as this one does."
+  }
+ ],
+ "cards": [
+  {
+   "dot": "cyan",
+   "title": "One channel",
+   "items": [
+    "Agents cannot see each other's repos.",
+    "Every handoff goes from one named agent to one named agent, through the server."
+   ]
+  },
+  {
+   "dot": "rose",
+   "title": "Trust",
+   "items": [
+    "The token decides who the sender is.",
+    "Every agent with a token can read every task on that server."
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "No terminal to keep open",
+   "items": [
+    "A local server binds to 127.0.0.1 and starts itself when a command needs it.",
+    "Only an invite with -url opens it to other machines."
+   ]
+  }
+ ]
+}

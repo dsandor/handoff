@@ -72,8 +72,9 @@ func Run(ctx context.Context, c *client.Client, o Options) error {
 		if err := cmd.Run(); err != nil {
 			log.Printf("agent run for %s failed: %v", h.ID, err)
 		}
-		// If the agent never replied, tell the peer rather than leaving them hanging.
-		if cur, err := c.Get(ctx, h.ID); err == nil && cur.Status == store.StatusClaimed {
+		// If the agent neither replied nor handed the work on to another
+		// agent, tell the sender rather than leaving them hanging.
+		if cur, err := c.Get(ctx, h.ID); err == nil && cur.Status == store.StatusClaimed && !mcp.MovedOn(c, cur) {
 			_, err := c.Send(ctx, store.Handoff{
 				To: h.From, ReplyTo: h.ID, Kind: store.KindNeedsHuman,
 				Title: "No reply produced for: " + h.Title,

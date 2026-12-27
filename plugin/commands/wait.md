@@ -1,5 +1,5 @@
 ---
-description: Wait for the next handoff from the peer agent and work on it
+description: Wait for the next handoff from another agent and work on it
 argument-hint: [timeout seconds, default 300]
 ---
 

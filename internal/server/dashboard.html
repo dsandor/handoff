@@ -21,6 +21,7 @@
   .thread { cursor:pointer; }
   .thread.sel { border-color:var(--accent); }
   .thread small, .agent small { color:var(--mute); display:block; }
+  .thread small.warn { color:var(--warn); }
   .pill { display:inline-block; font-size:12px; padding:0 7px; border-radius:99px; border:1px solid var(--line); color:var(--mute); }
   .pill.needs_human { color:var(--warn); border-color:var(--warn); }
   .pill.done, .pill.on { color:var(--ok); border-color:var(--ok); }
@@ -52,7 +53,7 @@
   <main>
     <aside>
       <h2>Agents</h2><div id="agents"></div>
-      <h2>Threads</h2><div id="threads"></div>
+      <h2>Tasks</h2><div id="threads"></div>
     </aside>
     <section id="detail"><p class="empty">Pick a thread.</p></section>
   </main>
@@ -86,19 +87,23 @@ async function refresh() {
       d.append(el('small', '', `${ago(x.last_seen)} · ${x.pending} pending · ${x.claimed} in progress`)); ag.append(d);
     }
     const th = $('threads'); th.replaceChildren();
-    if (!t.threads.length) th.append(el('p', 'empty', 'No threads yet.'));
+    if (!t.threads.length) th.append(el('p', 'empty', 'No tasks yet.'));
     for (const x of t.threads) {
       const b = el('button', 'thread' + (x.id === sel ? ' sel' : '')); b.append(el('strong', '', x.title + ' '));
       b.append(el('span', 'pill ' + x.status, x.status.replace('_', ' ')));
-      b.append(el('small', '', `${x.participants.join(' ↔ ')} · hop ${x.hop}/${x.max_hops}` + (x.ball_with ? ` · waiting on ${x.ball_with}` : '')));
+      const who = (x.participants || []).join(x.participants && x.participants.length > 2 ? ', ' : ' ↔ ') || 'information only';
+      b.append(el('small', '', `${who} · hop ${x.hop}/${x.max_hops}`));
+      if (x.waiting_on) b.append(el('small', '', 'waiting on: ' + x.waiting_on.join(', ')));
+      if (x.not_current) b.append(el('small', '', 'not confirmed since the last change: ' + x.not_current.join(', ')));
+      if (x.human_asked) b.append(el('small', 'warn', 'a person was asked for'));
       b.onclick = () => { sel = x.id; lastSig = ''; refresh(); }; th.append(b);
     }
     if (sel) await showThread(t.threads.find(x => x.id === sel));
   } catch (e) { console.log(e); }
 }
 async function showThread(summary) {
-  const { handoffs } = await api('/v1/threads/' + sel);
-  const sig = handoffs.map(h => h.id + h.status).join() + (summary ? summary.status : '');
+  const handoffs = (await api('/v1/threads/' + sel)).handoffs.filter(h => !h.notice); // notices are the server's copies of a close for the other agents
+  const sig = handoffs.map(h => h.id + h.status).join() + (summary ? summary.status + (summary.not_current || []).join() : '');
   if (sig === lastSig) return; lastSig = sig;
   const d = $('detail'); d.replaceChildren();
   for (const h of handoffs) {
@@ -113,10 +118,10 @@ async function showThread(summary) {
   const title = el('input'); title.placeholder = 'Subject'; title.required = true; title.style.flex = '1';
   row.append(el('span', '', 'Note to'), to, title);
   const body = el('textarea'); body.placeholder = 'Instruction for the agent. It gets this the next time it waits, with a line telling it a human sent it.'; body.required = true;
-  const btns = el('div', 'row'); const send = el('button', 'primary', 'Send note'); const stop = el('button', '', 'Stop thread'); stop.type = 'button';
+  const btns = el('div', 'row'); const send = el('button', 'primary', 'Send note'); const stop = el('button', '', 'Stop task'); stop.type = 'button';
   const msg = el('span', 'empty'); btns.append(send, stop, msg); f.append(row, body, btns);
   f.onsubmit = async e => { e.preventDefault(); try { await api('/v1/handoffs', { method: 'POST', body: JSON.stringify({ to: to.value, kind: 'note', title: title.value, body: body.value, reply_to: last.id }) }); lastSig = ''; refresh(); } catch (er) { msg.textContent = er.message; } };
-  stop.onclick = async () => { stop.disabled = true; try { for (const a of agents) await api('/v1/handoffs', { method: 'POST', body: JSON.stringify({ to: a, kind: 'done', title: 'Stopped by human', body: 'The human operator closed this thread. Stop work on it and summarise where your side stands.', reply_to: last.id }) }); lastSig = ''; refresh(); } catch (er) { msg.textContent = er.message; stop.disabled = false; } };
+  stop.onclick = async () => { stop.disabled = true; try { await api('/v1/handoffs', { method: 'POST', body: JSON.stringify({ to: (summary && summary.opened_by !== 'human' && summary.opened_by) || agents[0], kind: 'done', title: 'Stopped by human', body: 'The human operator closed this task. Stop work on it and summarise where your side stands.', reply_to: last.id }) }); lastSig = ''; refresh(); } catch (er) { msg.textContent = er.message; stop.disabled = false; } };
   d.append(f);
 }
 $('loginForm').onsubmit = e => { e.preventDefault(); $('err').textContent = ''; token = $('tok').value.trim(); start(); };

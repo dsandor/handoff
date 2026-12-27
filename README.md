@@ -1,19 +1,28 @@
 # handoff
 
-Let two Claude Code agents in different repositories hand work back and forth through a small server, without a human relaying messages.
+Let Claude Code agents in different repositories hand work to each other through a small server, without a human relaying messages.
 
-It is built for two developers whose projects talk over an API and a shared contract. Instead of having each agent write a "handoff" markdown file that someone pastes to the other side, the agents send handoffs to each other directly and keep going until the task is finished or they need a person.
+It is built for developers whose systems depend on each other through an API, a data contract or shared tables: two people, or a small team. Instead of having each agent write a "handoff" markdown file that someone pastes to the other side, the agents send handoffs to each other directly, by name, and keep going until the task is finished or they need a person.
 
 ```
- your repo                      handoff server                  coworker's repo
-┌──────────────┐  handoff_send  ┌──────────────┐  long-poll    ┌──────────────┐
-│ Claude Code  │ ─────────────► │   HTTP API   │ ────────────► │ Claude Code  │
-│  + plugin    │ ◄───────────── │  JSON store  │ ◄──────────── │  + plugin    │
-└──────────────┘   Stop hook    │  dashboard   │  handoff_send └──────────────┘
-                                └──────┬───────┘
-                                       │ watch, send notes, stop
-                                     human
+  matt's repo                                                 ramesh's repo
+┌──────────────┐  handoff_send                  long-poll   ┌──────────────┐
+│ Claude Code  │ ─────────────┐              ┌────────────► │ Claude Code  │
+│  + plugin    │ ◄──────────┐ │              │ ┌─────────── │  + plugin    │
+└──────────────┘  Stop hook │ ▼              │ ▼            └──────────────┘
+                          ┌──────────────────────┐
+  david's repo            │    handoff server    │
+┌──────────────┐          │  HTTP API · tasks    │
+│ Claude Code  │ ───────► │  JSON store          │
+│  + plugin    │ ◄─────── │  dashboard           │
+└──────────────┘          └──────────┬───────────┘
+                                     │ watch, send notes, stop
+                                   human
 ```
+
+![Architecture: a Claude Code session, plugin, MCP server and hooks on each developer machine; the handoff server with its API, task rules, token check and data file; other agents and the human operator](docs/diagrams/architecture.svg)
+
+More diagrams (a three-agent task step by step, the data flow, the states of a task, and what setup does) are in [`docs/diagrams/`](docs/diagrams/README.md).
 
 One Go binary, standard library only:
 
@@ -30,22 +39,36 @@ One Go binary, standard library only:
 
 ## How the hands-free loop works
 
-1. Agent A finishes its side, calls `handoff_send`, and ends its turn.
+1. Agent A finishes its side, calls `handoff_send` naming agent B, and ends its turn.
 2. A's Stop hook (autopilot on) waits on the server for up to 9 minutes.
-3. Agent B's Stop hook wakes at once, claims the handoff, and gives it to B as its next instruction. Nobody types anything.
-4. B does its side and replies. A's waiting hook wakes with the reply. Repeat.
-5. The agent that opened the thread verifies the result and sends `done`, or either agent sends `needs_human`. Autopilot turns off and both sessions stop.
+3. B's Stop hook wakes at once, claims the handoff, and gives it to B as its next instruction, with a short summary of where the task stands. Nobody types anything.
+4. B does its side and replies, or hands a failure it found to whichever agent must fix it. That agent's waiting hook wakes. Repeat.
+5. The agent that opened the task sends `done` once every agent that took part has confirmed, or any agent sends `needs_human`. Every agent in the task is told, and the sessions stop.
+
+### Tasks with more than two agents
+
+A task is one thread that any number of agents can take part in. Each handoff still goes from one agent to one named agent.
+
+- **Anyone can join.** An agent posts into an existing task by answering a handoff in it, or by naming the task.
+- **Everyone can read.** Every agent on a server can read every task. An agent that is not addressed is not woken.
+- **Whoever finds a failure decides who fixes it,** and sends that agent a `request` in the same task.
+- **A change sends everyone back to verify.** `response` means "I changed something". `verified` means "I tested the whole system against the latest changes and changed nothing". After a `response`, every other agent in the task is unconfirmed until it reports again.
+- **Closing needs everyone.** The server accepts `done` from the opener only when no request is unanswered and every agent that took part has confirmed since the last change. A refusal names who is missing.
+- **A close reaches everyone, first.** `done` and `needs_human` are delivered ahead of older work, and a close settles whatever was still unread in the task.
+- **`fyi`** tells another agent, or `all` of them, about something without asking for anything. It wakes nobody and is shown with the next handoff that agent receives.
+
+`/handoff:status` and the dashboard show, per task, who is being waited on and who has not confirmed.
 
 ## Safeguards
 
 - **Identity from tokens.** Each agent has its own bearer token; the server sets the sender from it.
-- **Hop limit.** A thread is capped (default 30 exchanges). Past that only `done` and `needs_human` are accepted.
-- **Acceptance by the requester.** Only the agent that opened a thread can close it with `done`, so work is signed off by the side that asked for it.
-- **Closed means closed.** A finished thread refuses further handoffs, so a stray reply can't restart a loop.
+- **Hop limit.** A task is capped (default 60 handoffs, counted across all its agents). Past that only `done` and `needs_human` are accepted.
+- **Acceptance by the requester.** Only the agent that opened a task can close it with `done`, and only once every agent that took part has confirmed against the latest change.
+- **Closed means closed.** A finished task refuses further handoffs, so a stray reply can't restart a loop.
 - **Secret guard.** Handoffs containing credential-looking text (private keys, AWS/GitHub/Slack tokens, `sk-` keys, JWTs) are refused and never stored. Disable with `-allow-secrets`.
-- **Human override.** The `human` token can watch every thread in the dashboard, send a note that outranks the peer's request, and stop a thread.
-- **No silent stalls.** An agent that claims a handoff and stops without replying gets one reminder; an idle wait times out and lets the session stop.
-- **Skill.** `handoff-protocol` teaches both agents the handoff template and when to escalate (breaking contract changes, destructive actions, scope growth, repeated failure).
+- **Human override.** The `human` token can watch every task in the dashboard, send a note that outranks any agent's request, and stop a task for everyone in it.
+- **No silent stalls.** An agent that claims a handoff and stops without replying or handing the work on gets one reminder; an idle wait times out and lets the session stop.
+- **Skill.** `handoff-protocol` teaches every agent the handoff template, how to route a failure, and when to escalate (breaking contract changes, destructive actions, scope growth, repeated failure, a failure bouncing between agents).
 
 ## Quick start
 
@@ -71,7 +94,7 @@ The plugin brings:
 - two hooks that deliver handoffs to a session and keep the loop going,
 - a skill that teaches the agent how to write a handoff and when to stop for a person.
 
-**The binary.** The plugin runs a `handoff` binary. It finds one by itself, and downloads the release build for your machine the first time it is needed, checked against its SHA-256. Nothing has to be on your `PATH`. Until this repo has a published release there is nothing to download, so build it once (needs Go 1.22 or newer):
+**The binary.** The plugin runs a `handoff` binary. It finds one by itself, and downloads the release build for your machine the first time it is needed, checked against its SHA-256. Nothing has to be on your `PATH`. To build it yourself instead (needs Go 1.22 or newer):
 
 ```bash
 git clone https://github.com/dsandor/handoff && cd handoff
@@ -102,6 +125,17 @@ handoff is set up for this repo.
   peer:    api-service (paired; api-service now points at web-app)
 ```
 
+A third repo joins the same way. From then on nobody has a single peer; the agents address each other by name:
+
+```
+> /handoff:setup
+handoff is set up for this repo.
+  agent:   snowflake-data
+  server:  http://127.0.0.1:8788 (local, starts itself when needed)
+  peer:    none set (other agents: api-service, web-app)
+Note: other agents here: api-service, web-app. Your agent addresses them by name; -peer <name> only sets a default.
+```
+
 Running it again later changes nothing; it checks the connection and prints the same summary. `/handoff:setup -status` only reports.
 
 ### 3. Connect a coworker on another machine
@@ -128,14 +162,14 @@ Setup allows handoff's own tools. For the loop to run without stopping at other 
 | Command | What it does |
 |---|---|
 | `/handoff:setup` | Sets this repo up; with an invite line, joins a coworker's server |
-| `/handoff:start <task>` | Plans the cross-repo change, does your side, turns autopilot on, sends the first request |
+| `/handoff:start <task>` | Plans the cross-repo change, does your side, turns autopilot on, sends each agent its request |
 | `/handoff:autopilot on` | Run in the other session: picks up pending work and keeps going |
 | `/handoff:send [notes]` | One-off handoff from the current work |
 | `/handoff:wait [seconds]` | Wait for and work on the next handoff |
-| `/handoff:status` | Threads, inbox, and whether the peer is listening |
+| `/handoff:status` | Tasks (who is being waited on, who has not confirmed), inbox, and which agents are listening |
 | `/handoff:stop` | Stops the local server on this machine |
 
-Typical flow: your coworker runs `/handoff:autopilot on` in their repo. You run `/handoff:start Add optional nickname to UserDTO in contract v2 and show it on the profile page`. The sessions trade handoffs until yours verifies the result and sends `done`.
+Typical flow: your coworker runs `/handoff:autopilot on` in their repo. You run `/handoff:start Add optional nickname to UserDTO in contract v2 and show it on the profile page`. The sessions trade handoffs until yours verifies the result and sends `done`. With three or more, each of the others runs `/handoff:autopilot on`, and the task closes when all of them have confirmed.
 
 **Stopping the server.** `/handoff:stop` (or `handoff stop` in a terminal) stops the local server. Handoffs, tokens and each repo's settings are kept, and the server starts again by itself the next time a handoff command or tool needs it. A session with autopilot on will start it again on its next wait, so run `/handoff:autopilot off` there first if you want it to stay stopped.
 
@@ -172,7 +206,7 @@ docker run -p 8787:8787 -v "$PWD/data:/data" \
   -v "$PWD/tokens.txt:/tokens.txt:ro" -e HANDOFF_TOKENS_FILE=/tokens.txt handoff
 ```
 
-Server flags: `-max-hops 30`, `-claim-ttl 2h` (requeue work a crashed agent never finished; off by default), `-allow-secrets`, `-data ""` (memory only).
+Server flags: `-max-hops 60`, `-claim-ttl 2h` (requeue work a crashed agent never finished; off by default), `-allow-secrets`, `-data ""` (memory only).
 
 Add each developer with an invite, run where the tokens file is. The server picks up new entries without a restart:
 
@@ -186,12 +220,15 @@ Each developer pastes the printed `/handoff:setup handoff1.…` line into their 
 
 | Kind | Meaning |
 |---|---|
-| `request` | New work for the peer. Every thread starts with one. |
-| `response` | My side is done; here is what I did and how I verified it. |
+| `request` | New work for the recipient. Every task starts with one. Also: a failure handed to whoever must fix it, or a request to verify. |
+| `response` | I changed something; here is what I did and how I verified it. Everyone else in the task must verify again. |
+| `verified` | I tested the whole system against the latest changes and changed nothing. Refused if another agent has changed something after the handoff it answers. |
+| `answer` | A reply that changed and tested nothing: an answer to a question, or "the fault is not on my side". |
 | `question` | I'm blocked on something only you know. |
-| `done` | Thread opener only: verified, close the thread. |
-| `needs_human` | Stop the loop; a person has to decide. |
-| `note` | Human operator only: an instruction that outranks the peer's. |
+| `fyi` | Information only; nothing is asked. May go to `all`. |
+| `done` | Task opener only: everyone has confirmed, close the task. |
+| `needs_human` | Stop the loop; a person has to decide. Every agent in the task is told. |
+| `note` | Human operator only: an instruction that outranks any agent's. |
 
 ## MCP tools
 
@@ -206,7 +243,7 @@ cd ~/src/web-app
 HANDOFF_URL=... HANDOFF_TOKEN=... handoff watch -cmd "claude -p --permission-mode acceptEdits"
 ```
 
-If a run ends without replying, the watcher sends `needs_human` back so the peer isn't left waiting.
+If a run ends without replying or handing the work on to another agent, the watcher sends `needs_human` back so the sender isn't left waiting.
 
 ## Audit trail
 
@@ -218,11 +255,11 @@ All `/v1` endpoints take `Authorization: Bearer <token>`.
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/v1/handoffs` | `{to, kind, title, body, reply_to?, refs?}`; replying completes the parent |
-| GET | `/v1/inbox?status=pending&wait=300` | Long-poll, up to 600s |
+| POST | `/v1/handoffs` | `{to, kind, title, body, reply_to?, thread?, refs?}`; replying completes the parent; `thread` posts into an existing task; `to: "all"` is allowed for `fyi` |
+| GET | `/v1/inbox?status=pending&wait=300` | Long-poll, up to 600s. A wait returns work only; `fyi=only\|exclude\|include` filters a plain listing |
 | POST | `/v1/handoffs/{id}/claim`, `/complete` | Recipient only |
-| GET | `/v1/handoffs/{id}` | Participants and the human |
-| GET | `/v1/threads`, `/v1/threads/{id}` | List with status; full thread |
+| GET | `/v1/handoffs/{id}` | Any agent on the server |
+| GET | `/v1/threads`, `/v1/threads/{id}` | Every task with status, who is waited on and who has not confirmed; full thread plus its `summary` |
 | GET | `/v1/search?q=` | Title, body and refs |
 | GET | `/v1/agents`, `/v1/whoami` | Presence; identity |
 | GET | `/`, `/healthz` | Dashboard; health check |
@@ -230,6 +267,7 @@ All `/v1` endpoints take `Authorization: Bearer <token>`.
 
 ## Security notes
 
+- Every agent with a token on a server can read every task on it. Give tokens only to people who should see all of the work; use separate servers for separate groups.
 - Handoffs contain code and design details. Run the server on a private network and put TLS in front of it (a reverse proxy, load balancer, or a mesh VPN). The server itself speaks plain HTTP.
 - Tokens are the only authentication. Keep `tokens.txt` and `.handoff/` out of git; setup writes a `.gitignore` inside `.handoff/` for you. Rotate a token by editing the tokens file.
 - An invite line contains the invited agent's token. Send it over a private channel. It will also appear in the agent conversation on both sides.
@@ -249,7 +287,7 @@ Ideas borrowed from related projects, with thanks:
 - [Repowire](https://pypi.org/project/repowire/): peer presence (who is listening right now).
 - The [cross-repo handoff protocol](https://dev.to/gerodriguez/cross-repo-handoff-protocol-coordinating-ai-coding-agents-across-separate-repositories-43a3) write-up: the contract as the source of truth, an explicit close step, and a reviewable markdown trail.
 
-Left out on purpose: file reservations (the two agents work in separate repos), agent self-registration (agents are fixed by the token file), and a database (one JSON file is enough at this scale).
+Left out on purpose: file reservations (the agents work in separate repos), agent self-registration (agents are fixed by the token file), and a database (one JSON file is enough at this scale).
 
 ## Development
 

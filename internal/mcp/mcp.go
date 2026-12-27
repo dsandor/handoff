@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ import (
 	"github.com/dsandor/handoff/internal/store"
 )
 
-const version = "0.2.0"
+const version = "0.4.0"
 
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -176,13 +177,14 @@ func tools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "handoff_send",
-			"description": "Send a handoff to the peer agent. Use reply_to when answering a handoff you received (this also marks it completed). The body is markdown and must be self-contained: what changed, the contract change, exactly what the peer must do, and how to verify. Never include credentials; the server rejects handoffs that contain secret-looking text.",
+			"description": "Send a handoff to another agent. Use reply_to when answering a handoff you received (this also marks it completed); use thread to post into an existing task when you are not answering a specific handoff, for example to hand a failure you found to the agent that must fix it. The body is markdown and must be self-contained: what changed, the contract change, exactly what the recipient must do, and how to verify. Never include credentials; the server rejects handoffs that contain secret-looking text.",
 			"inputSchema": obj(map[string]any{
-				"to":       str("Recipient agent name. Defaults to HANDOFF_PEER."),
-				"kind":     map[string]any{"type": "string", "enum": []string{"request", "response", "question", "done", "needs_human"}, "description": "request = new work for the peer (a new thread must start with this); response = my side is done and verified; question = I'm blocked on the peer; done = I opened this thread and have verified the result, close it; needs_human = stop the loop and get a person."},
+				"to":       str("Recipient agent name (see handoff_peers). Optional when answering with reply_to: it then goes to the sender of that handoff. `all` is allowed for kind=fyi only."),
+				"kind":     map[string]any{"type": "string", "enum": []string{"request", "response", "verified", "answer", "question", "fyi", "done", "needs_human"}, "description": "request = new work for the recipient (a new task starts with this). response = I changed something and verified it; every other agent in the task must then re-verify. verified = I tested the whole system against the latest changes and changed nothing. answer = a reply that changed and tested nothing: answering a question, or saying the fault is not on my side. question = I'm blocked on the recipient. fyi = information only, nothing is asked. done = I opened this task, my side passes and every agent that took part has confirmed: close it. needs_human = stop the loop and get a person."},
 				"title":    str("Short summary line."),
 				"body":     str("Full markdown handoff document."),
 				"reply_to": str("ID of the handoff you are answering, if any."),
+				"thread":   str("ID (t_...) of an existing task to post into when you are not answering a specific handoff."),
 				"refs":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Branches, commit SHAs, PR links, contract file paths/versions."},
 			}, "title", "body", "kind"),
 		},
@@ -205,17 +207,17 @@ func tools() []map[string]any {
 		},
 		{
 			"name":        "handoff_thread",
-			"description": "Show the whole back-and-forth of a thread, oldest first. Useful to recover context.",
+			"description": "Show the whole history of a task, oldest first, with who takes part and who is outstanding. Read it before acting on a task you joined late.",
 			"inputSchema": obj(map[string]any{"thread": str("Thread id (t_...).")}, "thread"),
 		},
 		{
 			"name":        "handoff_threads",
-			"description": "List my threads with their status (open, done, needs_human), hop count, and who has to act next.",
+			"description": "List every task on the server with its status (open, done, needs_human, info), hop count, who takes part, who it is waiting on and who has not confirmed since the last change.",
 			"inputSchema": obj(map[string]any{}),
 		},
 		{
 			"name":        "handoff_search",
-			"description": "Search past handoffs (title, body, refs) for a word or phrase, newest first. Use it to find an earlier decision or contract change before asking the peer again.",
+			"description": "Search past handoffs (title, body, refs) for a word or phrase, newest first. Use it to find an earlier decision or contract change before asking another agent again.",
 			"inputSchema": obj(map[string]any{"query": str("Text to look for.")}, "query"),
 		},
 		{
@@ -272,28 +274,23 @@ func (s *Server) call(ctx context.Context, name string, raw json.RawMessage) (st
 
 	switch name {
 	case "handoff_send":
-		to := a.To
-		if to == "" {
-			to = peer
-		}
-		if to == "" && a.ReplyTo != "" {
-			if p, err := c.Get(ctx, a.ReplyTo); err == nil {
-				to = p.From
-				if p.Human { // answering an operator note: carry on with the peer, not the human
-					to = otherAgent(ctx, c, p)
-				}
-			}
-		}
-		if to == "" {
-			return "", fmt.Errorf("no recipient: pass `to` or set HANDOFF_PEER")
-		}
-		h, err := c.Send(ctx, store.Handoff{To: to, Kind: a.Kind, Title: a.Title, Body: a.Body, ReplyTo: a.ReplyTo, Refs: a.Refs})
+		to, err := ResolveTo(ctx, c, a.To, a.ReplyTo, a.Thread, peer)
 		if err != nil {
 			return "", err
 		}
+		h, err := c.Send(ctx, store.Handoff{To: to, Kind: a.Kind, Title: a.Title, Body: a.Body, ReplyTo: a.ReplyTo, Thread: a.Thread, Refs: a.Refs})
+		if err != nil {
+			return "", err
+		}
+		if to == store.AllAgents {
+			return fmt.Sprintf("Sent fyi %s to every other agent (thread %s). Nothing is expected back.", h.ID, h.Thread), nil
+		}
 		msg := fmt.Sprintf("Sent %s to %s (thread %s, hop %d/%d, kind %s). %s", h.ID, h.To, h.Thread, h.Hop, h.MaxHops, h.Kind, presenceNote(ctx, c, h.To))
-		if h.Kind == store.KindDone {
-			return msg + " The thread is closed. Summarise the outcome for the human and stop.", nil
+		switch h.Kind {
+		case store.KindDone:
+			return msg + " The task is closed. Summarise the outcome for the human and stop.", nil
+		case store.KindFYI:
+			return msg + " Nothing is expected back.", nil
 		}
 		return msg + " End your turn now; if autopilot is on, the next handoff will be delivered to you automatically. Otherwise call handoff_wait.", nil
 
@@ -333,14 +330,19 @@ func (s *Server) call(ctx context.Context, name string, raw json.RawMessage) (st
 		if err != nil {
 			return "", err
 		}
-		return format.Handoff(h), nil
+		return format.Handoff(h, nil), nil
 
 	case "handoff_thread":
 		list, err := c.Thread(ctx, a.Thread)
 		if err != nil {
 			return "", err
 		}
-		return format.ThreadMarkdown(list), nil
+		out := format.ThreadMarkdown(list)
+		if sum, err := c.ThreadSummary(ctx, a.Thread); err == nil && len(sum.Participants) > 0 {
+			me, _ := c.WhoAmI(ctx)
+			out = format.TaskSummary(sum, me) + "\n\n" + out
+		}
+		return out, nil
 
 	case "handoff_threads":
 		list, err := c.Threads(ctx)
@@ -352,11 +354,7 @@ func (s *Server) call(ctx context.Context, name string, raw json.RawMessage) (st
 		}
 		var b strings.Builder
 		for _, t := range list {
-			fmt.Fprintf(&b, "- %s [%s] %q, %s, hop %d/%d", t.ID, t.Status, t.Title, strings.Join(t.Participants, " <-> "), t.Hop, t.MaxHops)
-			if t.BallWith != "" {
-				fmt.Fprintf(&b, ", waiting on %s", t.BallWith)
-			}
-			b.WriteString("\n")
+			b.WriteString("- " + format.ThreadLine(t) + "\n")
 		}
 		return b.String(), nil
 
@@ -420,12 +418,55 @@ func presenceNote(ctx context.Context, c *client.Client, to string) string {
 	for _, p := range list {
 		if p.Name == to && !p.Human {
 			if p.Waiting {
-				return "The peer is listening and receives it now."
+				return to + " is listening and receives it now."
 			}
-			return "The peer is " + presence(p) + "; it will be delivered when their session next waits."
+			return to + " is " + presence(p) + "; it will be delivered when their session next waits."
 		}
 	}
 	return ""
+}
+
+// ResolveTo decides who a handoff goes to. An explicit recipient wins; an
+// answer goes to the sender of what it answers. Otherwise the only other
+// agent, if there is exactly one; then, for a new task only, the project's
+// default peer. Posting into an existing task never falls back to the peer.
+func ResolveTo(ctx context.Context, c *client.Client, to, replyTo, thread, peer string) (string, error) {
+	if to != "" {
+		return to, nil
+	}
+	me, _ := c.WhoAmI(ctx)
+	if replyTo != "" {
+		if p, err := c.Get(ctx, replyTo); err == nil {
+			switch {
+			case p.Human:
+				// answering an operator note: carry on with an agent in the task
+				if a := otherAgent(ctx, c, p); a != p.From && a != me {
+					return a, nil
+				}
+			case p.From != me:
+				return p.From, nil
+			}
+			thread = p.Thread
+		}
+	}
+	var others []string
+	if list, err := c.Agents(ctx); err == nil {
+		for _, a := range list {
+			if a.Name != me && !a.Human {
+				others = append(others, a.Name)
+			}
+		}
+	}
+	sort.Strings(others)
+	switch {
+	case len(others) == 1:
+		return others[0], nil
+	case thread == "" && peer != "":
+		return peer, nil
+	case len(others) == 0:
+		return "", fmt.Errorf("no other agent is on this server yet; run /handoff:setup in the other project, or create an invite")
+	}
+	return "", fmt.Errorf("say who this is for: pass to=<name>. Agents here: %s", strings.Join(others, ", "))
 }
 
 // otherAgent picks the non-human participant of p's thread that isn't p's recipient.
@@ -444,10 +485,11 @@ func otherAgent(ctx context.Context, c *client.Client, p store.Handoff) string {
 	return p.From
 }
 
-// Receive claims h and renders it. done/needs_human are completed straight away.
+// Receive claims h and renders it with the state of its task and any fyi
+// waiting for this agent. done/needs_human are completed straight away.
 func Receive(ctx context.Context, c *client.Client, h store.Handoff, more int) (string, error) {
 	var err error
-	if h.Kind == store.KindDone || h.Kind == store.KindNeedsHuman {
+	if h.Kind == store.KindDone || h.Kind == store.KindNeedsHuman || h.Kind == store.KindFYI {
 		h, err = c.Complete(ctx, h.ID)
 	} else {
 		h, err = c.Claim(ctx, h.ID)
@@ -455,9 +497,60 @@ func Receive(ctx context.Context, c *client.Client, h store.Handoff, more int) (
 	if err != nil {
 		return "", err
 	}
-	out := format.Handoff(h)
+	var task *store.ThreadSummary
+	if sum, err := c.ThreadSummary(ctx, h.Thread); err == nil && sum.ID != "" {
+		task = &sum
+	}
+	out := format.Handoff(h, task)
 	if more > 0 {
 		out += fmt.Sprintf("\n\n_(%d more handoff(s) waiting after this one.)_", more)
 	}
-	return out, nil
+	return out + FYIs(ctx, c), nil
+}
+
+// FYIs renders the information other agents sent this agent, and marks it
+// read. It returns "" when there is none.
+func FYIs(ctx context.Context, c *client.Client) string {
+	list, err := c.FYIs(ctx)
+	if err != nil || len(list) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n---\n\nAlso, for your information:\n")
+	n := 0
+	for _, f := range list {
+		if f.Kind != store.KindFYI {
+			continue // an older server ignores the filter: never mark work as read
+		}
+		if _, err := c.Complete(ctx, f.ID); err != nil {
+			continue
+		}
+		n++
+		b.WriteString("\n" + format.FYI(f) + "\n")
+	}
+	if n == 0 {
+		return ""
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// MovedOn reports whether the agent has sent a request or question in the
+// task since it claimed h: it handed the work on to another agent and is
+// waiting on them, so h is not forgotten.
+func MovedOn(c *client.Client, h store.Handoff) bool {
+	if h.ClaimedAt == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	list, err := c.Thread(ctx, h.Thread)
+	if err != nil {
+		return false
+	}
+	for _, x := range list {
+		if x.From == h.To && (x.Kind == store.KindRequest || x.Kind == store.KindQuestion) && !x.CreatedAt.Before(*h.ClaimedAt) {
+			return true
+		}
+	}
+	return false
 }

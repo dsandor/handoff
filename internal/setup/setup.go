@@ -39,6 +39,7 @@ type Result struct {
 	Created    bool     // this run wrote the project's settings
 	Paired     bool     // this run connected two local projects to each other
 	Notes      []string // extra lines for the summary
+	Others     []string // the other agents on a local server
 }
 
 var notNameChars = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -46,7 +47,7 @@ var notNameChars = regexp.MustCompile(`[^a-z0-9-]+`)
 // CleanName turns a directory name into an agent name.
 func CleanName(s string) (string, error) {
 	n := strings.Trim(notNameChars.ReplaceAllString(strings.ToLower(s), "-"), "-")
-	if n == "" || n == "human" {
+	if n == "" || n == "human" || n == "all" { // "all" addresses every agent
 		return "", fmt.Errorf("cannot use %q as an agent name; pass -name <name>", s)
 	}
 	return n, nil
@@ -204,8 +205,9 @@ func Local(o Options) (Result, error) {
 	case cfg.Peer == "" && len(others) == 1:
 		cfg.Peer = others[0]
 	case cfg.Peer == "" && len(others) > 1:
-		res.Notes = append(res.Notes, "more than one other agent is set up here ("+strings.Join(others, ", ")+"); rerun with -peer <name> to choose who this project hands work to")
+		res.Notes = append(res.Notes, "other agents here: "+strings.Join(others, ", ")+". Your agent addresses them by name; -peer <name> only sets a default.")
 	}
+	res.Others = others
 	if err := config.Save(dir, cfg); err != nil {
 		return Result{}, err
 	}
@@ -300,6 +302,8 @@ func Print(w io.Writer, r Result) {
 	}
 	peer := r.Peer
 	switch {
+	case peer == "" && len(r.Others) > 0:
+		peer = "none set (other agents: " + strings.Join(r.Others, ", ") + ")"
 	case peer == "":
 		peer = "none yet"
 	case r.Paired:
@@ -309,7 +313,7 @@ func Print(w io.Writer, r Result) {
 	for _, n := range r.Notes {
 		fmt.Fprintln(w, "Note: "+n)
 	}
-	if r.Peer == "" && r.Local {
+	if r.Peer == "" && r.Local && len(r.Others) == 0 {
 		fmt.Fprintln(w, "Next: run /handoff:setup in the other repo on this machine,")
 		fmt.Fprintln(w, "or run /handoff:setup invite <name> -url <address they can reach> to connect a coworker.")
 	}

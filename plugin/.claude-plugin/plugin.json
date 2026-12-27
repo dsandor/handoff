@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Hand work back and forth between two Claude Code agents in different repos (shared API contract), with an autopilot loop that needs no human.",
   "author": {
     "name": "David Sandor",

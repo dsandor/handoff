@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {"title": "Life of a task", "locale": "en", "output": "task-lifecycle.html", "quality_profile": "showcase"},
+  "mainPath": ["opened", "working", "unconfirmed", "confirmed", "done"],
+  "states": [
+    {"id": "opened", "type": "start", "label": "Opened", "sublabel": "first request sent", "tag": "open", "step": "01",
+     "detail": "A task starts with a request from one agent to one named agent. The sender is the opener."},
+    {"id": "working", "type": "active", "label": "Work in progress", "sublabel": "a request is unanswered", "tag": "open", "step": "02",
+     "detail": "At least one request or question is pending or claimed. Any agent can join by answering a handoff or naming the task."},
+    {"id": "unconfirmed", "type": "waiting", "label": "Awaiting confirmation", "sublabel": "others must re-verify", "tag": "open", "step": "03",
+     "detail": "A response reported a change. Every other agent that took part is unconfirmed until it sends verified or its own response."},
+    {"id": "confirmed", "type": "decision", "label": "Everyone confirmed", "sublabel": "nothing is outstanding", "tag": "open", "step": "04",
+     "detail": "No request or question is unanswered and every agent that took part has reported since the last response. Only now does the server accept done from the opener."},
+    {"id": "done", "type": "success", "label": "Done", "sublabel": "closed for everyone", "tag": "terminal", "step": "05",
+     "detail": "A closed task refuses further handoffs. Every agent that took part is told. New work starts a new task."},
+    {"id": "info", "type": "neutral", "label": "Information only", "sublabel": "only fyi so far", "tag": "info",
+     "detail": "A thread that holds only fyi has nothing to do and nothing to close. It becomes a task when someone posts a request into it; that sender is the opener."},
+    {"id": "human", "type": "waiting", "label": "Needs a human", "sublabel": "agents stop and wait", "tag": "needs_human",
+     "detail": "Any agent can ask for a person. Every agent in the task is told and its autopilot turns off. The task stays marked until the human posts."},
+    {"id": "limit", "type": "failure", "label": "Hop limit reached", "sublabel": "60 handoffs used", "tag": "limit",
+     "detail": "The budget is shared by every agent in the task. Past it the server accepts only done and needs_human."}
+  ],
+  "transitions": [
+    {"id": "t1", "from": "opened", "to": "working", "label": "recipient claims it"},
+    {"id": "t2", "from": "working", "to": "unconfirmed", "label": "response: a change"},
+    {"id": "t3", "from": "unconfirmed", "to": "confirmed", "label": "all others send verified"},
+    {"id": "t4", "from": "confirmed", "to": "done", "label": "opener sends done", "variant": "emphasis"},
+    {"id": "t5", "from": "unconfirmed", "to": "working", "label": "failure found: new request", "note": "Whoever finds it decides who fixes it."},
+    {"id": "t6", "from": "confirmed", "to": "unconfirmed", "label": "another response"},
+    {"id": "t7", "from": "info", "to": "working", "label": "first request posted"},
+    {"id": "t8", "from": "working", "to": "human", "label": "needs_human", "variant": "dashed"},
+    {"id": "t9", "from": "human", "to": "working", "label": "human note: carry on"},
+    {"id": "t10", "from": "human", "to": "done", "label": "human stops the task", "variant": "security"},
+    {"id": "t11", "from": "working", "to": "limit", "label": "budget spent"},
+    {"id": "t12", "from": "limit", "to": "human", "label": "needs_human", "variant": "dashed"}
+  ],
+  "cards": [
+    {"dot": "rose", "title": "A done sent too early", "items": ["The server refuses it (409) and names who is missing.", "The task stays where it is."]},
+    {"dot": "amber", "title": "The human can always close", "items": ["From the dashboard, in any open state.", "One close reaches every agent that took part."]}
+  ]
+}

@@ -32,6 +32,9 @@ const MaxWait = 10 * time.Minute
 // see every thread, post notes into them, and close them.
 const HumanName = "human"
 
+// AllAgents as a recipient sends an fyi to every other agent.
+const AllAgents = store.AllAgents
+
 //go:embed dashboard.html
 var dashboardHTML []byte
 
@@ -259,7 +262,15 @@ func (s *srv) create(w http.ResponseWriter, r *http.Request, agent string) {
 		return
 	}
 	in.From = agent
-	if !s.known(in.To) {
+	all := in.To == AllAgents
+	if all && in.Kind != store.KindFYI {
+		writeErr(w, http.StatusBadRequest, "to=all is only for kind=fyi; a request, question or answer goes to one named agent")
+		return
+	}
+	// The human may close a task whatever became of the agent it names: the
+	// store tells every agent that took part.
+	humanClose := agent == HumanName && in.Kind == store.KindDone
+	if !all && !humanClose && !s.known(in.To) {
 		writeErr(w, http.StatusBadRequest, "unknown recipient "+strconv.Quote(in.To))
 		return
 	}
@@ -271,12 +282,35 @@ func (s *srv) create(w http.ResponseWriter, r *http.Request, agent string) {
 			return
 		}
 	}
+	if all {
+		list, err := s.st.Broadcast(in, s.others(agent))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, list[0])
+		return
+	}
 	h, err := s.st.Create(in)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, h)
+}
+
+// others lists every agent except the given one and the human, sorted.
+func (s *srv) others(agent string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for name := range s.pres {
+		if name != agent && name != HumanName {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *srv) inbox(w http.ResponseWriter, r *http.Request, agent string) {
@@ -296,12 +330,21 @@ func (s *srv) inbox(w http.ResponseWriter, r *http.Request, agent string) {
 		ctx, cancel := context.WithTimeout(r.Context(), d)
 		defer cancel()
 		s.setWaiting(agent, +1)
-		list := s.st.Wait(ctx, agent)
+		list := s.st.Wait(ctx, agent) // a wait is for work: fyi never ends it
 		s.setWaiting(agent, -1)
 		writeJSON(w, http.StatusOK, map[string]any{"handoffs": list})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"handoffs": s.st.List(agent, status)})
+	var list []store.Handoff
+	switch r.URL.Query().Get("fyi") {
+	case "only":
+		list = s.st.ListFYI(agent, status)
+	case "exclude":
+		list = s.st.ListWork(agent, status)
+	default:
+		list = s.st.List(agent, status)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"handoffs": list})
 }
 
 func (s *srv) setWaiting(agent string, d int) {
@@ -354,7 +397,8 @@ func (s *srv) thread(w http.ResponseWriter, r *http.Request, agent string) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"handoffs": list})
+	sum, _ := s.st.Summary(r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]any{"handoffs": list, "summary": sum})
 }
 
 func (s *srv) known(agent string) bool {

@@ -117,6 +117,22 @@ func (c *Client) Inbox(ctx context.Context, status string, wait time.Duration) (
 	return out.Handoffs, err
 }
 
+// FYIs lists the pending fyi addressed to this agent: information from
+// other agents that asks nothing of it.
+func (c *Client) FYIs(ctx context.Context) ([]store.Handoff, error) {
+	var out struct{ Handoffs []store.Handoff }
+	err := c.do(ctx, "GET", "/v1/inbox?status=pending&fyi=only", nil, &out)
+	return out.Handoffs, err
+}
+
+// ThreadSummary describes one task: who takes part, who is being waited on
+// and who has confirmed.
+func (c *Client) ThreadSummary(ctx context.Context, id string) (store.ThreadSummary, error) {
+	var out struct{ Summary store.ThreadSummary }
+	err := c.do(ctx, "GET", "/v1/threads/"+url.PathEscape(id), nil, &out)
+	return out.Summary, err
+}
+
 // Get fetches one handoff.
 func (c *Client) Get(ctx context.Context, id string) (store.Handoff, error) {
 	var out store.Handoff

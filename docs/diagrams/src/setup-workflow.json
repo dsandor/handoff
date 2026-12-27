@@ -1,0 +1,275 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "What /handoff:setup does",
+  "locale": "en",
+  "output": "setup-workflow.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "In Claude Code"
+    },
+    "backend": {
+     "label": "Setup steps"
+    },
+    "database": {
+     "label": "Files written"
+    },
+    "security": {
+     "label": "Stops with a message"
+    }
+   }
+  }
+ },
+ "lanes": [
+  {
+   "id": "you",
+   "label": "You, in Claude Code"
+  },
+  {
+   "id": "setup",
+   "label": "handoff setup"
+  },
+  {
+   "id": "srv",
+   "label": "Local server"
+  },
+  {
+   "id": "EX",
+   "label": "Stops",
+   "variant": "exception"
+  }
+ ],
+ "mainPath": [
+  "run",
+  "find",
+  "ensure",
+  "token",
+  "save",
+  "allow",
+  "ready"
+ ],
+ "nodes": [
+  {
+   "id": "run",
+   "lane": "you",
+   "col": 0,
+   "type": "frontend",
+   "icon": "terminal",
+   "label": "/handoff:setup",
+   "sublabel": "One command per repo",
+   "detail": "The plugin's setup skill runs the launcher with: setup -agent claude."
+  },
+  {
+   "id": "find",
+   "lane": "setup",
+   "col": 0,
+   "type": "backend",
+   "icon": "download",
+   "label": "Find the binary",
+   "sublabel": "Or download, check SHA-256",
+   "detail": "The Python launcher looks for a handoff binary of the plugin's version, then downloads the release build for this machine and verifies its checksum, then falls back to go install."
+  },
+  {
+   "id": "ensure",
+   "lane": "setup",
+   "col": 1,
+   "type": "backend",
+   "icon": "sync",
+   "label": "Ensure the server",
+   "sublabel": "Running, and really ours",
+   "detail": "Before any token is sent, the program on the port must prove it holds instance.key (an HMAC over a fresh nonce). Something else on the port is never sent a token."
+  },
+  {
+   "id": "start",
+   "lane": "srv",
+   "col": 1,
+   "type": "backend",
+   "icon": "server",
+   "label": "Start in background",
+   "sublabel": "127.0.0.1, first free port",
+   "detail": "Detached, so there is no terminal to keep open. It also starts again by itself whenever a handoff command or tool needs it."
+  },
+  {
+   "id": "token",
+   "lane": "setup",
+   "col": 2,
+   "type": "backend",
+   "icon": "key",
+   "label": "Create a token",
+   "sublabel": "Named after the folder",
+   "detail": "Adds name=token to tokens.txt in the state directory. The server picks it up without a restart."
+  },
+  {
+   "id": "tokensfile",
+   "lane": "srv",
+   "col": 2,
+   "type": "database",
+   "icon": "database",
+   "label": "tokens.txt",
+   "sublabel": "State directory, mode 0600"
+  },
+  {
+   "id": "save",
+   "lane": "setup",
+   "col": 3,
+   "type": "backend",
+   "icon": "doc",
+   "label": "Write repo settings",
+   "sublabel": "Pair if one other repo",
+   "detail": ".handoff/config.json (mode 0600, git-ignored): server URL, token, name. With exactly one other local repo the two become each other's default peer; with more, agents address each other by name."
+  },
+  {
+   "id": "allow",
+   "lane": "setup",
+   "col": 4,
+   "type": "backend",
+   "icon": "lock",
+   "label": "Allow handoff tools",
+   "sublabel": ".claude/settings.local.json",
+   "detail": "Adds only handoff's own MCP tools to permissions.allow. Build, test and git permissions stay yours to grant."
+  },
+  {
+   "id": "ready",
+   "lane": "you",
+   "col": 4,
+   "type": "frontend",
+   "icon": "success",
+   "label": "Ready, no restart",
+   "sublabel": "Agent, server, peer shown",
+   "detail": "The summary never prints a token. Running setup again changes nothing and prints the same summary."
+  },
+  {
+   "id": "nobinary",
+   "lane": "EX",
+   "col": 0,
+   "type": "security",
+   "icon": "failure",
+   "label": "No binary",
+   "sublabel": "Says how to build one"
+  },
+  {
+   "id": "nametaken",
+   "lane": "EX",
+   "col": 2,
+   "type": "security",
+   "icon": "stop",
+   "label": "Name already used",
+   "sublabel": "Rerun with -name"
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "run",
+   "to": "find",
+   "label": "runs the launcher",
+   "variant": "emphasis",
+   "role": "main"
+  },
+  {
+   "id": "e2",
+   "from": "find",
+   "to": "ensure",
+   "label": "binary ready",
+   "variant": "emphasis",
+   "role": "main"
+  },
+  {
+   "id": "e3",
+   "from": "ensure",
+   "to": "start",
+   "label": "not running",
+   "role": "branch"
+  },
+  {
+   "id": "e4",
+   "from": "start",
+   "to": "ensure",
+   "label": "listening",
+   "role": "return"
+  },
+  {
+   "id": "e5",
+   "from": "ensure",
+   "to": "token",
+   "label": "proven ours",
+   "variant": "emphasis",
+   "role": "main"
+  },
+  {
+   "id": "e6",
+   "from": "token",
+   "to": "tokensfile",
+   "label": "name=token"
+  },
+  {
+   "id": "e7",
+   "from": "token",
+   "to": "save",
+   "label": "token accepted",
+   "variant": "emphasis",
+   "role": "main"
+  },
+  {
+   "id": "e8",
+   "from": "save",
+   "to": "allow",
+   "label": "settings saved",
+   "variant": "emphasis",
+   "role": "main"
+  },
+  {
+   "id": "e9",
+   "from": "allow",
+   "to": "ready",
+   "label": "prints summary",
+   "variant": "emphasis",
+   "role": "main"
+  },
+  {
+   "id": "e10",
+   "from": "find",
+   "to": "nobinary",
+   "label": "download and build fail",
+   "variant": "security",
+   "role": "error"
+  },
+  {
+   "id": "e11",
+   "from": "token",
+   "to": "nametaken",
+   "label": "another repo has it",
+   "variant": "security",
+   "role": "error"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "cyan",
+   "title": "A second or third repo",
+   "items": [
+    "Run the same command there. It finds the running server and adds its own token.",
+    "Two repos pair automatically; from three on, agents address each other by name."
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "A coworker on another machine",
+   "items": [
+    "/handoff:setup invite <name> -url <address> prints one line to send them.",
+    "They paste it: setup skips the local server and writes their settings from the invite."
+   ]
+  },
+  {
+   "dot": "rose",
+   "title": "What opens the server",
+   "items": [
+    "Nothing in this flow: it listens on 127.0.0.1 only.",
+    "Only an invite with -url makes it reachable from other machines, and it says so."
+   ]
+  }
+ ]
+}

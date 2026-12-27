@@ -1,0 +1,228 @@
+{
+ "schema_version": 1,
+ "diagram_type": "dataflow",
+ "meta": {
+  "title": "How a handoff travels",
+  "locale": "en",
+  "output": "handoff-dataflow.html",
+  "quality_profile": "showcase"
+ },
+ "stages": [
+  {
+   "label": "Sender"
+  },
+  {
+   "label": "Checks"
+  },
+  {
+   "label": "Rules and storage"
+  },
+  {
+   "label": "Delivery"
+  },
+  {
+   "label": "Recipient"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "agentA",
+   "type": "frontend",
+   "label": "Sending agent",
+   "sublabel": "handoff_send",
+   "stage": 0,
+   "detail": "to, kind, title, markdown body, and reply_to or thread. The body must stand on its own: the recipient cannot see this repo.",
+   "row": 0
+  },
+  {
+   "id": "cli",
+   "type": "external",
+   "label": "CLI or human",
+   "sublabel": "send, note",
+   "stage": 0,
+   "detail": "handoff send from a terminal, or a note from the human operator in the dashboard. Same endpoint.",
+   "row": 1
+  },
+  {
+   "id": "auth",
+   "type": "security",
+   "label": "Token check",
+   "sublabel": "sets the sender",
+   "stage": 1,
+   "detail": "The sender comes from the bearer token; a from field in the body is ignored. Unknown tokens get 401.",
+   "row": 0
+  },
+  {
+   "id": "guard",
+   "type": "security",
+   "label": "Secret guard",
+   "sublabel": "scans title, body",
+   "stage": 1,
+   "detail": "Private keys, AWS, GitHub and Slack tokens, sk- keys and JWTs. A match is refused with 422 and nothing is stored.",
+   "row": 1
+  },
+  {
+   "id": "rules",
+   "type": "backend",
+   "label": "Task rules",
+   "sublabel": "hops, close rule",
+   "stage": 2,
+   "detail": "Assigns the id, sequence number and hop. Refuses a done from a non-opener (403), and with 409 a closed task, an early done, or work past the hop limit.",
+   "row": 1
+  },
+  {
+   "id": "file",
+   "type": "database",
+   "label": "handoffs.json",
+   "sublabel": "all handoffs",
+   "stage": 2,
+   "detail": "Every handoff with its status: pending, claimed, completed.",
+   "row": 2
+  },
+  {
+   "id": "inbox",
+   "type": "messagebus",
+   "label": "Inbox",
+   "sublabel": "per agent",
+   "stage": 3,
+   "detail": "Handoffs addressed to one agent. A waiting long-poll returns as soon as work arrives; fyi alone does not end a wait.",
+   "row": 1
+  },
+  {
+   "id": "summary",
+   "type": "backend",
+   "label": "Task summary",
+   "sublabel": "who waits, who confirmed",
+   "stage": 3,
+   "detail": "Computed from the task's handoffs on every read: who takes part, who is being waited on, who has not confirmed since the last change.",
+   "row": 2
+  },
+  {
+   "id": "hook",
+   "type": "backend",
+   "label": "Stop hook",
+   "sublabel": "long-poll, claim",
+   "stage": 4,
+   "row": 1,
+   "detail": "With autopilot on, runs when the agent ends a turn. Claims the oldest handoff and returns it as the agent's next instruction."
+  },
+  {
+   "id": "agentB",
+   "type": "frontend",
+   "label": "Receiving agent",
+   "sublabel": "does the work",
+   "stage": 4,
+   "row": 0,
+   "detail": "Works in its own repo, then replies with exactly one handoff, which travels the same path back."
+  },
+  {
+   "id": "dash",
+   "type": "frontend",
+   "label": "Dashboard",
+   "sublabel": "human view",
+   "stage": 4,
+   "row": 2
+  }
+ ],
+ "flows": [
+  {
+   "id": "f1",
+   "from": "agentA",
+   "to": "auth",
+   "label": "handoff JSON",
+   "variant": "emphasis"
+  },
+  {
+   "id": "f2",
+   "from": "cli",
+   "to": "auth",
+   "label": "handoff JSON"
+  },
+  {
+   "id": "f3",
+   "from": "auth",
+   "to": "guard",
+   "label": "sender + body",
+   "variant": "emphasis"
+  },
+  {
+   "id": "f4",
+   "from": "guard",
+   "to": "rules",
+   "label": "clean handoff",
+   "variant": "emphasis"
+  },
+  {
+   "id": "f5",
+   "from": "rules",
+   "to": "file",
+   "label": "save",
+   "variant": "emphasis"
+  },
+  {
+   "id": "f6",
+   "from": "rules",
+   "to": "inbox",
+   "label": "pending item",
+   "variant": "emphasis"
+  },
+  {
+   "id": "f7",
+   "from": "file",
+   "to": "summary",
+   "label": "task history"
+  },
+  {
+   "id": "f8",
+   "from": "inbox",
+   "to": "hook",
+   "label": "wakes the wait",
+   "variant": "dashed"
+  },
+  {
+   "id": "f9",
+   "from": "summary",
+   "to": "hook",
+   "label": "task state"
+  },
+  {
+   "id": "f10",
+   "from": "hook",
+   "to": "agentB",
+   "label": "next instruction",
+   "variant": "emphasis"
+  },
+  {
+   "id": "f11",
+   "from": "summary",
+   "to": "dash",
+   "label": "task list"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Refusals go back to the sender",
+   "items": [
+    "401 unknown token. 422 looks like a secret.",
+    "403 done from a non-opener. 409 closed task, early done or hop limit."
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "A reply is another handoff",
+   "items": [
+    "The receiving agent answers with handoff_send, and the same path runs the other way.",
+    "Replying marks the handoff it answers completed."
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "fyi and close notices",
+   "items": [
+    "fyi lands in the inbox but wakes nobody; it is shown with the next delivery.",
+    "A done or needs_human is copied to every other agent in the task."
+   ]
+  }
+ ]
+}

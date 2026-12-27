@@ -64,7 +64,7 @@ func TestTwoReposThroughTheCLI(t *testing.T) {
 		t.Fatalf("inbox in b:\n%s", inbox)
 	}
 	mustRun(t, bin, b, "Done", "send", "-kind", "response", "-title", "R", "-reply-to", id)
-	if threads := mustRun(t, bin, a, "", "threads"); !strings.Contains(threads, "hop 1/30") {
+	if threads := mustRun(t, bin, a, "", "threads"); !strings.Contains(threads, "hop 1/60") {
 		t.Fatalf("threads in a:\n%s", threads)
 	}
 

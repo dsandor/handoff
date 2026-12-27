@@ -146,8 +146,13 @@ func TestThirdRepoNeedsPeer(t *testing.T) {
 	w.local(Options{Dir: w.repo("web-app")})
 	c := w.repo("mobile")
 	r := w.local(Options{Dir: c})
-	if r.Peer != "" || !strings.Contains(strings.Join(r.Notes, "\n"), "-peer") {
+	if r.Peer != "" || !strings.Contains(strings.Join(r.Notes, "\n"), "addresses them by name") {
 		t.Fatalf("result = %+v", r)
+	}
+	var out strings.Builder
+	Print(&out, r)
+	if !strings.Contains(out.String(), "peer:    none set (other agents: api-service, web-app)") || strings.Contains(out.String(), "Next:") {
+		t.Fatalf("summary for a third repo:\n%s", out.String())
 	}
 	r = w.local(Options{Dir: c, Peer: "api-service"})
 	if r.Peer != "api-service" {
@@ -177,7 +182,7 @@ func TestCleanName(t *testing.T) {
 	if got, err := CleanName("My App_v2"); err != nil || got != "my-app-v2" {
 		t.Fatalf("CleanName = %q, %v", got, err)
 	}
-	for _, bad := range []string{"___", "Human", ""} {
+	for _, bad := range []string{"___", "Human", "", "all", "All"} {
 		if _, err := CleanName(bad); err == nil || !strings.Contains(err.Error(), "-name") {
 			t.Fatalf("CleanName(%q) err = %v", bad, err)
 		}

@@ -144,7 +144,7 @@ func TestTwoAgentLoop(t *testing.T) {
 	api.tool(t, "handoff_send", map[string]any{"kind": "done", "reply_to": resp[0].ID, "title": "Shipped", "body": "Both sides merged."})
 
 	r = runStop(t, "bbbbbbbbbbbbbbbbbbbb", webDir)
-	if r["decision"] != "block" || !strings.Contains(r["reason"].(string), "closed this thread") {
+	if r["decision"] != "block" || !strings.Contains(r["reason"].(string), "closed this task") {
 		t.Fatalf("web should get done: %v", r)
 	}
 	if format.AutopilotOn(webDir) {
