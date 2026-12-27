@@ -7,13 +7,12 @@
 //	handoff watch                 headless: run `claude -p` for each incoming handoff
 //	handoff send|inbox|thread|threads|peers   manual CLI
 //	handoff export                write threads to markdown files (audit trail)
-//	handoff token                 print a random token
+//	handoff invite|revoke         add or remove an agent
+//	handoff token                 print a random token, or with -name an existing one
 package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -110,9 +110,9 @@ func main() {
 	case "export":
 		export(args)
 	case "token":
-		b := make([]byte, 24)
-		_, _ = rand.Read(b)
-		fmt.Println(hex.EncodeToString(b))
+		tokenCmd(args)
+	case "revoke":
+		revokeCmd(args)
 	case "version":
 		fmt.Println("handoff " + version)
 	default:
@@ -121,7 +121,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: handoff <setup|invite|stop|serve|mcp|hook|watch|send|inbox|thread|threads|peers|export|token|version> [flags]`)
+	fmt.Fprintln(os.Stderr, `usage: handoff <setup|invite|revoke|stop|serve|mcp|hook|watch|send|inbox|thread|threads|peers|export|token|version> [flags]`)
 	os.Exit(2)
 }
 
@@ -216,23 +216,106 @@ func stopCmd() {
 func inviteCmd(args []string) {
 	fs := flag.NewFlagSet("invite", flag.ExitOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: handoff invite <name> [-url U] [-tokens-file F]\n\nAdds an agent called <name> and prints the line they paste to join.")
+		fmt.Fprintln(os.Stderr, "usage: handoff invite <name> [-url U] [-tokens-file F] [-offline]\n\nAdds an agent called <name> and prints the line they paste to join.")
 		fs.PrintDefaults()
 	}
-	url := fs.String("url", "", "address the other machine can reach this server at; for a local server this opens it to other machines")
-	tokensFile := fs.String("tokens-file", "", "tokens file of a server you run yourself (needs -url)")
+	url := fs.String("url", "", "address the other machine can reach this server at; for a local server this opens it to other machines (default for a server you run yourself: HANDOFF_PUBLIC_URL)")
+	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "tokens file of a server you run yourself (needs -url)")
+	offline := fs.Bool("offline", false, "write nothing: print the line to add to the tokens file (for tokens kept in a Kubernetes Secret) and the invite")
 	_ = fs.Parse(flagsFirst(args, "url", "tokens-file"))
 	if fs.NArg() != 1 {
 		fs.Usage()
 		os.Exit(2)
 	}
-	inv, err := setup.CreateInvite(setup.InviteOptions{Dir: format.ProjectDir(), Name: fs.Arg(0), URL: *url, TokensFile: *tokensFile, Out: os.Stderr})
+	// HANDOFF_PUBLIC_URL only stands in for -url with a server you run
+	// yourself. Opening this machine's local server stays an explicit -url.
+	if *url == "" && (*tokensFile != "" || *offline) {
+		*url = os.Getenv("HANDOFF_PUBLIC_URL")
+	}
+	name := fs.Arg(0)
+	inv, err := setup.CreateInvite(setup.InviteOptions{Dir: format.ProjectDir(), Name: name, URL: *url, TokensFile: *tokensFile, Offline: *offline, Out: os.Stderr})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "handoff invite: "+err.Error())
 		os.Exit(1)
 	}
-	fmt.Println("Send this line to your coworker. It contains their token; treat it as a secret.")
-	fmt.Println("  /handoff:setup " + inv)
+	switch {
+	case inv.SecretLine != "":
+		fmt.Println("Add this line to the tokens Secret. It is a token; treat it as a secret.")
+		fmt.Println("  " + inv.SecretLine)
+		fmt.Println("Then send this line to your coworker. The invite works once the Secret is updated.")
+	case inv.Existing:
+		fmt.Println(name + " is already in the tokens file; no Secret change is needed.")
+		fmt.Println("Send this line to your coworker. It contains their token; treat it as a secret.")
+	default:
+		fmt.Println("Send this line to your coworker. It contains their token; treat it as a secret.")
+	}
+	fmt.Println("  /handoff:setup " + inv.Line)
+}
+
+// tokenCmd prints a new random token, or with -name the token a tokens file
+// already holds for that name.
+func tokenCmd(args []string) {
+	fs := flag.NewFlagSet("token", flag.ExitOnError)
+	name := fs.String("name", "", "print this name's existing token from the tokens file, without creating one")
+	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "tokens file to read with -name")
+	rotate := fs.Bool("rotate", false, "with -name: replace that name's token in the tokens file and print the new one")
+	_ = fs.Parse(args)
+	if *name == "" {
+		tok, err := localserver.NewToken()
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(tok)
+		return
+	}
+	if *tokensFile == "" {
+		fmt.Fprintln(os.Stderr, "handoff token: with -name, also pass -tokens-file <file> or set HANDOFF_TOKENS_FILE")
+		os.Exit(1)
+	}
+	if *rotate {
+		// Only the operator may be added this way; agents join by invite.
+		if _, ok := localserver.LookupToken(*tokensFile, *name); !ok && *name != "human" {
+			fmt.Fprintf(os.Stderr, "handoff token: no %q in %s; add an agent with: handoff invite %s\n", *name, *tokensFile, *name)
+			os.Exit(1)
+		}
+		tok, err := setup.Rotate(*tokensFile, *name)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "handoff token: "+err.Error())
+			os.Exit(1)
+		}
+		fmt.Println(tok)
+		return
+	}
+	tok, ok := localserver.LookupToken(*tokensFile, *name)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "handoff token: no %q in %s\n", *name, *tokensFile)
+		os.Exit(1)
+	}
+	fmt.Println(tok)
+}
+
+// revokeCmd removes a name from a tokens file.
+func revokeCmd(args []string) {
+	fs := flag.NewFlagSet("revoke", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: handoff revoke <name> [-tokens-file F]\n\nRemoves <name> from the tokens file of a server you run yourself. The server stops accepting its token within a second or two.")
+		fs.PrintDefaults()
+	}
+	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "tokens file of a server you run yourself")
+	_ = fs.Parse(flagsFirst(args, "tokens-file"))
+	if fs.NArg() != 1 {
+		fs.Usage()
+		os.Exit(2)
+	}
+	if *tokensFile == "" {
+		fmt.Fprintln(os.Stderr, "handoff revoke: pass -tokens-file <file> or set HANDOFF_TOKENS_FILE")
+		os.Exit(1)
+	}
+	if err := setup.Revoke(*tokensFile, fs.Arg(0)); err != nil {
+		fmt.Fprintln(os.Stderr, "handoff revoke: "+err.Error())
+		os.Exit(1)
+	}
+	fmt.Println("revoked " + fs.Arg(0))
 }
 
 func serve(args []string) {
@@ -241,6 +324,14 @@ func serve(args []string) {
 	data := fs.String("data", envOr("HANDOFF_DATA", "handoffs.json"), "JSON file for persistence (empty = memory only)")
 	tokens := fs.String("tokens", os.Getenv("HANDOFF_TOKENS"), "agent tokens: name=token,name=token (prefer -tokens-file)")
 	tokensFile := fs.String("tokens-file", os.Getenv("HANDOFF_TOKENS_FILE"), "file with one name=token per line; the name \"human\" is the operator")
+	initDefault := false
+	if v := os.Getenv("HANDOFF_INIT_TOKENS"); v != "" {
+		var err error
+		if initDefault, err = strconv.ParseBool(v); err != nil {
+			log.Fatalf("HANDOFF_INIT_TOKENS=%q is not a yes or no; use 1 or 0", v)
+		}
+	}
+	initTokens := fs.Bool("init-tokens", initDefault, "create the tokens file with an operator token if it does not exist (needs -tokens-file)")
 	allowSecrets := fs.Bool("allow-secrets", false, "do not reject handoffs that contain secret-looking text")
 	maxHops := fs.Int("max-hops", 60, "max handoffs in one task, counted across all its agents, before they must stop")
 	claimTTL := fs.Duration("claim-ttl", 0, "requeue claims older than this (0 = never)")
@@ -248,6 +339,18 @@ func serve(args []string) {
 	instanceKeyFile := fs.String("instance-key-file", "", "file holding the key this server proves itself with at /v1/instance (set by `handoff setup`)")
 	_ = fs.Parse(args)
 
+	if *initTokens {
+		if *tokensFile == "" {
+			log.Fatal("-init-tokens needs -tokens-file (or HANDOFF_TOKENS_FILE): the file to create")
+		}
+		created, err := localserver.InitTokens(*tokensFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if created {
+			log.Printf("created tokens file %s with an operator token; show it with: handoff token -name human", *tokensFile)
+		}
+	}
 	pairs := strings.Split(*tokens, ",")
 	if *tokensFile != "" {
 		b, err := os.ReadFile(*tokensFile)

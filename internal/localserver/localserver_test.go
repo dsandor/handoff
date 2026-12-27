@@ -371,3 +371,97 @@ func TestEnsureStrangerReplaysInstanceID(t *testing.T) {
 		t.Fatalf("instance.key: %v %v", fi, err)
 	}
 }
+
+func TestInitTokensCreatesOnce(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	created, err := InitTokens(file)
+	if err != nil || !created {
+		t.Fatalf("first call: created=%v err=%v", created, err)
+	}
+	fi, err := os.Stat(file)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", fi.Mode(), err)
+	}
+	b, _ := os.ReadFile(file)
+	toks := parseTokens(b)
+	if len(toks) != 1 || len(toks["human"]) != 48 || !strings.HasSuffix(string(b), "\n") {
+		t.Fatalf("file = %q", b)
+	}
+	created, err = InitTokens(file)
+	if err != nil || created {
+		t.Fatalf("second call: created=%v err=%v", created, err)
+	}
+	if again, _ := os.ReadFile(file); string(again) != string(b) {
+		t.Fatal("an existing tokens file was changed")
+	}
+
+	empty := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := InitTokens(empty); err != nil || created {
+		t.Fatalf("empty file: created=%v err=%v", created, err)
+	}
+	if b, _ := os.ReadFile(empty); len(b) != 0 {
+		t.Fatalf("an empty tokens file was filled: %q", b)
+	}
+}
+
+func TestRemoveToken(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("# c\nweb=a\n\nweb2=b\nhuman=c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveToken(file, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# c\n\nweb2=b\nhuman=c\n" {
+		t.Fatalf("file = %q", b)
+	}
+}
+
+func TestRemoveTokenLast(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("# only\nhuman=c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveToken(file, "human"); err != ErrLastToken {
+		t.Fatalf("err = %v", err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# only\nhuman=c\n" {
+		t.Fatalf("file = %q", b)
+	}
+}
+
+func TestRemoveTokenUnknown(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("web=a\nhuman=c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveToken(file, "we"); err != ErrNoSuchName {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRotateToken(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("# c\nhuman=old\nweb=w\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := RotateToken(file, "human")
+	if err != nil || len(tok) != 48 {
+		t.Fatalf("token = %q, %v", tok, err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# c\nhuman="+tok+"\nweb=w\n" {
+		t.Fatalf("file = %q", b)
+	}
+	// A name that is not there is added: this is how a lost operator
+	// token comes back.
+	tok, err = RotateToken(file, "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LookupToken(file, "ops"); !ok || got != tok {
+		t.Fatalf("ops = %q, %v", got, ok)
+	}
+}

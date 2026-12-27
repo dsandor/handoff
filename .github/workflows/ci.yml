@@ -17,3 +17,24 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: python3 -m unittest discover -s plugin/tests
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image for both platforms, without pushing
+        run: |
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 .
+          docker buildx use default
+      - name: Run the image once
+        run: |
+          docker build -t handoff:ci .
+          docker run -d --name handoff -p 8787:8787 -e HANDOFF_PUBLIC_URL=http://127.0.0.1:8787 handoff:ci
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8787/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8787/healthz
+          docker exec handoff /handoff token -name human > /dev/null
+          docker exec handoff /handoff invite web | grep -q handoff1.
+          docker exec handoff /handoff revoke web
+          if docker logs handoff 2>&1 | grep -q "$(docker exec handoff /handoff token -name human)"; then
+            echo "the operator token is in the log" >&2; exit 1
+          fi

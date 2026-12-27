@@ -86,10 +86,11 @@ func TestInviteOpensServerAndJoinWorks(t *testing.T) {
 	w.local(Options{Dir: inviter})
 	st, _ := localserver.LoadState(w.home)
 	var out bytes.Buffer
-	inv, err := CreateInvite(InviteOptions{Dir: inviter, Name: "web", URL: st.URL(), Out: &out})
+	res, err := CreateInvite(InviteOptions{Dir: inviter, Name: "web", URL: st.URL(), Out: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
+	inv := res.Line
 	opened, _ := localserver.LoadState(w.home)
 	if opened.Listen != "" || opened.PublicURL != st.URL() {
 		t.Fatalf("state = %+v", opened)
@@ -177,11 +178,11 @@ func TestInviteWithTokensFile(t *testing.T) {
 	if _, err := CreateInvite(InviteOptions{Dir: w.repo("srv"), Name: "web", TokensFile: file, Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "-url") {
 		t.Fatalf("no -url: err = %v", err)
 	}
-	s, err := CreateInvite(InviteOptions{Dir: w.repo("srv"), Name: "web", TokensFile: file, URL: "https://handoff.example", Out: &bytes.Buffer{}})
+	res, err := CreateInvite(InviteOptions{Dir: w.repo("srv"), Name: "web", TokensFile: file, URL: "https://handoff.example", Out: &bytes.Buffer{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, err := Decode(s)
+	inv, err := Decode(res.Line)
 	if err != nil || inv.Name != "web" || inv.URL != "https://handoff.example" {
 		t.Fatalf("invite = %+v, %v", inv, err)
 	}
@@ -190,5 +191,118 @@ func TestInviteWithTokensFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.home, "server.json")); !os.IsNotExist(err) {
 		t.Fatal("a local server state was created")
+	}
+}
+
+// readOnlyTokens writes a tokens file the test process cannot write to, the
+// way a mounted Secret looks to the server.
+func readOnlyTokens(t *testing.T, content string) string {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("root can write any file")
+	}
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte(content), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestInviteOfflineNewName(t *testing.T) {
+	file := readOnlyTokens(t, "human=xxxxxxxxxxxxxxxxxxxxxxxx\n")
+	// No project here and no settings: the way it runs in a container.
+	res, err := CreateInvite(InviteOptions{Dir: t.TempDir(), Name: "web", URL: "https://handoff.example/", TokensFile: file, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := Decode(res.Line)
+	if err != nil || inv.Name != "web" || inv.URL != "https://handoff.example" || inv.Peer != "" {
+		t.Fatalf("invite = %+v, %v", inv, err)
+	}
+	if res.Existing || res.SecretLine != "web="+inv.Token || len(inv.Token) != 48 {
+		t.Fatalf("result = %+v", res)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "human=xxxxxxxxxxxxxxxxxxxxxxxx\n" {
+		t.Fatalf("offline wrote the file: %q", b)
+	}
+}
+
+func TestInviteOfflineExistingName(t *testing.T) {
+	file := readOnlyTokens(t, "human=x\nweb=wwwwwwwwwwwwwwwwwwwwwwww\n")
+	res, err := CreateInvite(InviteOptions{Dir: t.TempDir(), Name: "web", URL: "https://handoff.example", TokensFile: file, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := Decode(res.Line)
+	if !res.Existing || res.SecretLine != "" || inv.Token != "wwwwwwwwwwwwwwwwwwwwwwww" {
+		t.Fatalf("result = %+v, invite = %+v", res, inv)
+	}
+}
+
+func TestInviteOfflineNoFile(t *testing.T) {
+	res, err := CreateInvite(InviteOptions{Dir: t.TempDir(), Name: "web", URL: "https://handoff.example", Offline: true})
+	if err != nil || res.SecretLine == "" || res.Existing {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	// A tokens file that is named but missing is the same: nothing to look in.
+	res, err = CreateInvite(InviteOptions{Dir: t.TempDir(), Name: "web", URL: "https://handoff.example", TokensFile: filepath.Join(t.TempDir(), "none.txt"), Offline: true})
+	if err != nil || res.SecretLine == "" {
+		t.Fatalf("missing file: result = %+v, %v", res, err)
+	}
+}
+
+func TestInviteOfflineNeedsURL(t *testing.T) {
+	if _, err := CreateInvite(InviteOptions{Dir: t.TempDir(), Name: "web", Offline: true}); err == nil || !strings.Contains(err.Error(), "-url") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInviteReadOnlyNamesOffline(t *testing.T) {
+	file := readOnlyTokens(t, "human=x\n")
+	_, err := CreateInvite(InviteOptions{Dir: t.TempDir(), Name: "web", URL: "https://handoff.example", TokensFile: file})
+	if err == nil || !strings.Contains(err.Error(), "read-only") || !strings.Contains(err.Error(), "-offline") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("ops=o\nweb=w\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Revoke(file, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := localserver.LookupToken(file, "web"); ok {
+		t.Fatal("web is still in the file")
+	}
+	if err := Revoke(file, "web"); err == nil || !strings.Contains(err.Error(), "no such name") {
+		t.Fatalf("second revoke: err = %v", err)
+	}
+	if err := Revoke(file, "ops"); err == nil || !strings.Contains(err.Error(), "only name") {
+		t.Fatalf("last name: err = %v", err)
+	}
+}
+
+func TestRevokeReadOnly(t *testing.T) {
+	file := readOnlyTokens(t, "human=x\nweb=w\n")
+	err := Revoke(file, "web")
+	if err == nil || !strings.Contains(err.Error(), "read-only") || !strings.Contains(err.Error(), "Secret") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// The operator cannot be invited again, so removing it would be one-way.
+func TestRevokeRefusesOperator(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(file, []byte("human=x\nweb=w\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Revoke(file, "human")
+	if err == nil || !strings.Contains(err.Error(), "token -name human -rotate") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, ok := localserver.LookupToken(file, "human"); !ok {
+		t.Fatal("human was removed")
 	}
 }

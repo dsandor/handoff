@@ -135,11 +135,9 @@ func AddToken(tokensFile, name string) (token string, created bool, err error) {
 	if tok := parseTokens(b)[name]; tok != "" {
 		return tok, false, nil
 	}
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
+	if token, err = NewToken(); err != nil {
 		return "", false, err
 	}
-	token = hex.EncodeToString(raw)
 	line := name + "=" + token + "\n"
 	if len(b) > 0 && b[len(b)-1] != '\n' {
 		line = "\n" + line
@@ -148,6 +146,149 @@ func AddToken(tokensFile, name string) (token string, created bool, err error) {
 		return "", false, err
 	}
 	return token, true, f.Sync()
+}
+
+// NewToken returns a fresh random token.
+func NewToken() (string, error) {
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+// InitTokens creates the tokens file with one operator token ("human") if
+// the file does not exist. A file that is already there, even an empty one,
+// is left as it is.
+func InitTokens(tokensFile string) (created bool, err error) {
+	f, err := os.OpenFile(tokensFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	token, err := NewToken()
+	if err != nil {
+		return false, err
+	}
+	if _, err := f.Write([]byte("human=" + token + "\n")); err != nil {
+		return false, err
+	}
+	return true, f.Sync()
+}
+
+// RotateToken gives name a new token, replacing its line, or adding one if
+// the name is not in the file, and returns the token.
+func RotateToken(tokensFile, name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "=#\n\r\t ") {
+		return "", fmt.Errorf("bad agent name %q", name)
+	}
+	f, err := os.OpenFile(tokensFile, os.O_RDWR, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return "", err
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	token, err := NewToken()
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	done := false
+	for _, line := range strings.SplitAfter(string(b), "\n") {
+		if !tokenLineFor(line, name) {
+			lines = append(lines, line)
+			continue
+		}
+		if !done {
+			done = true
+			lines = append(lines, name+"="+token+"\n")
+		}
+	}
+	if !done {
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			lines = append(lines, "\n")
+		}
+		lines = append(lines, name+"="+token+"\n")
+	}
+	out := []byte(strings.Join(lines, ""))
+	if _, err := f.WriteAt(out, 0); err != nil {
+		return "", err
+	}
+	if err := f.Truncate(int64(len(out))); err != nil {
+		return "", err
+	}
+	return token, f.Sync()
+}
+
+// tokenLineFor reports whether line is the name=token entry for name.
+func tokenLineFor(line, name string) bool {
+	t := strings.TrimSpace(line)
+	n, _, ok := strings.Cut(t, "=")
+	return ok && !strings.HasPrefix(t, "#") && strings.TrimSpace(n) == name
+}
+
+var (
+	// ErrLastToken is returned when removing a name would leave the tokens
+	// file with no agents, which the server refuses to load.
+	ErrLastToken = errors.New("that is the only name in the tokens file; the server needs at least one")
+	// ErrNoSuchName is returned when the name is not in the tokens file.
+	ErrNoSuchName = errors.New("no such name in the tokens file")
+)
+
+// RemoveToken deletes name's line from the tokens file and keeps every other
+// line as it was. The file is locked while it is rewritten, like AddToken.
+func RemoveToken(tokensFile, name string) error {
+	f, err := os.OpenFile(tokensFile, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	all := parseTokens(b)
+	if all[name] == "" {
+		return ErrNoSuchName
+	}
+	usable := 0
+	for _, tok := range all {
+		if tok != "" {
+			usable++
+		}
+	}
+	if usable == 1 {
+		return ErrLastToken
+	}
+	var keep []string
+	for _, line := range strings.SplitAfter(string(b), "\n") {
+		if tokenLineFor(line, name) {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	out := []byte(strings.Join(keep, ""))
+	if _, err := f.WriteAt(out, 0); err != nil {
+		return err
+	}
+	if err := f.Truncate(int64(len(out))); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // Agents maps each local agent name to its project directory.

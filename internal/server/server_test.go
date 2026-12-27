@@ -1,8 +1,10 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -349,5 +351,42 @@ func TestInstanceProof(t *testing.T) {
 	}
 	if strings.Contains(out.Proof, string(key)) {
 		t.Fatal("the key leaked")
+	}
+}
+
+// A line with the wrong separator is all token as far as the parser can
+// tell, so the error must not repeat it: errors end up in the server log.
+func TestParseTokensErrorHidesTheLine(t *testing.T) {
+	_, err := server.ParseTokens([]string{"api=" + tokA, "web:" + tokB})
+	if err == nil {
+		t.Fatal("a line without = was accepted")
+	}
+	if strings.Contains(err.Error(), tokB) {
+		t.Fatalf("the error repeats the token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "entry 2") {
+		t.Fatalf("the error does not say which entry: %v", err)
+	}
+}
+
+func TestHealthzIsNotLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	st, _ := store.Open("", 60)
+	ts := httptest.NewServer(server.New(st, map[string]string{"api": tokA}, server.Options{}))
+	defer ts.Close()
+	for _, path := range []string{"/healthz", "/v1/instance"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if strings.Contains(buf.String(), "/healthz") {
+		t.Fatalf("health checks are logged:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "/v1/instance") {
+		t.Fatalf("other requests are no longer logged:\n%s", buf.String())
 	}
 }
