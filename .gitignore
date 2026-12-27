@@ -1,0 +1,33 @@
+# Build output
+/bin/
+/dist/
+/handoff
+*.exe
+__pycache__/
+*.test
+*.out
+coverage.*
+
+# Runtime data: handoff contents and tokens never belong in git
+handoffs.json
+handoffs.json.tmp
+/data/
+tokens.txt
+*.tokens
+.env
+.env.*
+!.env.example
+
+# Per-project state written by the plugin (autopilot flag, exported threads)
+.handoff/
+/handoffs/
+
+# Local Claude Code settings (these hold your token)
+.claude/settings.local.json
+.claude/*.local.*
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

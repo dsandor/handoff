@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "handoff": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/handoff",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "HANDOFF_URL": "${HANDOFF_URL:-}",
+        "HANDOFF_TOKEN": "${HANDOFF_TOKEN:-}",
+        "HANDOFF_PEER": "${HANDOFF_PEER:-}"
+      }
+    }
+  }
+}

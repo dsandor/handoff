@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Find the handoff binary and run it, fetching it on first use.
+
+The plugin's MCP server, hooks and /handoff:setup command all call this
+launcher, so nobody has to put the binary on PATH by hand.
+
+Where it looks, in order:
+  1. $HANDOFF_BIN
+  2. <state dir>/bin/handoff-<plugin version>   (what this launcher downloads)
+  3. handoff on PATH
+  4. $GOBIN, $GOPATH/bin or ~/go/bin            (a local `make install`)
+A binary from 3 or 4 is used only if it is at least the plugin's version, or
+a local "dev" build, so an old copy cannot hide a needed download.
+
+If nothing is found, `setup`, `invite` and `mcp` download the release build
+for this machine and check its SHA-256. Hooks never download: they exit
+quietly so a session is never slowed down or broken by a missing binary.
+"""
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = "github.com/dsandor/handoff"
+FETCH_FOR = ("setup", "invite", "mcp")
+NOT_FOUND = (
+    'handoff: could not find or fetch the handoff binary. Build it with "make install" '
+    "in the handoff repo, or set HANDOFF_BIN to its path."
+)
+
+
+def log(msg):
+    # stdout belongs to the binary (and to the MCP protocol); talk on stderr.
+    print(msg, file=sys.stderr)
+
+
+def plugin_version():
+    with open(os.path.join(HERE, "..", ".claude-plugin", "plugin.json")) as f:
+        return json.load(f)["version"]
+
+
+def state_dir():
+    """Same rule as the binary: HANDOFF_HOME, else handoff/ in the user config dir."""
+    if os.environ.get("HANDOFF_HOME"):
+        return os.environ["HANDOFF_HOME"]
+    home = os.path.expanduser("~")
+    if platform.system() == "Darwin":
+        return os.path.join(home, "Library", "Application Support", "handoff")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return os.path.join(base, "handoff")
+
+
+def is_exec(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def parse_version(text):
+    parts = []
+    for p in text.split("."):
+        digits = "".join(ch for ch in p if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def new_enough(path, want):
+    """True if the binary at path is a dev build or at least version `want`."""
+    try:
+        # If path is another copy of this launcher, the guard makes it exit at
+        # once instead of probing in turn (and so on without end).
+        env = dict(os.environ, HANDOFF_LAUNCHER_PROBE="1")
+        out = subprocess.run([path, "version"], env=env, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    words = out.split()
+    if len(words) < 2 or words[0] != "handoff":
+        return False
+    return words[1] == "dev" or parse_version(words[1]) >= parse_version(want)
+
+
+def find(version):
+    explicit = os.environ.get("HANDOFF_BIN")
+    if explicit and is_exec(explicit):
+        return explicit
+    cached = os.path.join(state_dir(), "bin", "handoff-" + version)
+    if is_exec(cached):
+        return cached
+    me = os.path.realpath(__file__)
+    candidates = [os.path.join(d, "handoff") for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    if os.environ.get("GOBIN"):
+        candidates.append(os.path.join(os.environ["GOBIN"], "handoff"))
+    gopath = os.environ.get("GOPATH") or os.path.join(os.path.expanduser("~"), "go")
+    candidates.append(os.path.join(gopath.split(os.pathsep)[0], "bin", "handoff"))
+    for c in candidates:
+        if is_exec(c) and os.path.realpath(c) != me and new_enough(c, version):
+            return c
+    return None
+
+
+def asset_name():
+    system = {"Darwin": "darwin", "Linux": "linux"}.get(platform.system())
+    machine = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}.get(platform.machine())
+    if not system or not machine:
+        raise RuntimeError("no release build for %s %s" % (platform.system(), platform.machine()))
+    return "handoff_%s_%s" % (system, machine)
+
+
+def http_get(url):
+    with urllib.request.urlopen(url, timeout=20) as resp:
+        return resp.read()
+
+
+def download(version, dest):
+    """Download and verify the release build. Returns True on success, False if
+    it is unavailable. Exits on a checksum mismatch: that is never retried."""
+    base = os.environ.get("HANDOFF_RELEASE_URL") or "https://%s/releases/download/v%s" % (REPO, version)
+    try:
+        name = asset_name()
+        sums = http_get(base.rstrip("/") + "/checksums.txt").decode()
+        data = http_get(base.rstrip("/") + "/" + name)
+    except Exception as e:  # network, 404, unsupported platform
+        log("handoff: could not download the release build (%s)" % e)
+        return False
+    want = None
+    for line in sums.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1].lstrip("*") == name:
+            want = fields[0].lower()
+    if want is None or hashlib.sha256(data).hexdigest() != want:
+        log("handoff: checksum mismatch for %s; the download was discarded and not run." % name)
+        sys.exit(1)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".download-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dest)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return True
+
+
+def go_install(version, dest):
+    """Build the binary with the Go toolchain if there is one."""
+    go = shutil.which("go")
+    if not go:
+        return False
+    bindir = os.path.dirname(dest)
+    os.makedirs(bindir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=bindir, prefix=".goinstall-") as gobin:
+        env = dict(os.environ, GOBIN=gobin)
+        try:
+            r = subprocess.run([go, "install", "%s/cmd/handoff@v%s" % (REPO, version)],
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("handoff: go install failed (%s)" % e)
+            return False
+        built = os.path.join(gobin, "handoff")
+        if r.returncode != 0 or not is_exec(built):
+            log("handoff: go install failed: %s" % r.stderr.strip()[-300:])
+            return False
+        os.replace(built, dest)
+    return True
+
+
+def main():
+    if os.environ.get("HANDOFF_LAUNCHER_PROBE"):
+        return 1  # another launcher is asking for a version: we are not the binary
+    args = sys.argv[1:]
+    version = plugin_version()
+    binary = find(version)
+    if binary is None:
+        mode = args[0] if args else ""
+        if mode == "hook":
+            return 0
+        if mode in FETCH_FOR:
+            dest = os.path.join(state_dir(), "bin", "handoff-" + version)
+            if download(version, dest) or go_install(version, dest):
+                binary = dest
+        if binary is None:
+            log(NOT_FOUND)
+            return 1
+    os.execv(binary, [binary] + args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

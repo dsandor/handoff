@@ -1,0 +1,17 @@
+{
+  "name": "handoff",
+  "version": "0.3.0",
+  "description": "Hand work back and forth between two Claude Code agents in different repos (shared API contract), with an autopilot loop that needs no human.",
+  "author": {
+    "name": "David Sandor",
+    "url": "https://github.com/dsandor"
+  },
+  "keywords": [
+    "handoff",
+    "multi-agent",
+    "contract",
+    "mcp"
+  ],
+  "license": "MIT",
+  "repository": "https://github.com/dsandor/handoff"
+}

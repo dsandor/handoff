@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>handoff</title>
+<style>
+  :root { --bg:#fbfaf7; --panel:#fff; --ink:#1d1c1a; --mute:#6b6862; --line:#e4e1da; --accent:#2f5d50; --warn:#a4501f; --ok:#2f5d50; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161614; --panel:#1f1f1c; --ink:#ecebe6; --mute:#9a978f; --line:#33322e; --accent:#8fc7b3; --warn:#e39a6b; --ok:#8fc7b3; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; letter-spacing:.02em; }
+  #who { color:var(--mute); margin-left:auto; }
+  main { display:grid; grid-template-columns:minmax(260px,340px) 1fr; min-height:calc(100vh - 54px); }
+  @media (max-width:760px) { main { grid-template-columns:1fr; } }
+  aside { border-right:1px solid var(--line); padding:14px; overflow:auto; }
+  section { padding:18px 22px; overflow:auto; min-width:0; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--mute); margin:14px 0 6px; }
+  .agent, .thread { display:block; width:100%; text-align:left; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:6px 0; color:inherit; font:inherit; }
+  .thread { cursor:pointer; }
+  .thread.sel { border-color:var(--accent); }
+  .thread small, .agent small { color:var(--mute); display:block; }
+  .pill { display:inline-block; font-size:12px; padding:0 7px; border-radius:99px; border:1px solid var(--line); color:var(--mute); }
+  .pill.needs_human { color:var(--warn); border-color:var(--warn); }
+  .pill.done, .pill.on { color:var(--ok); border-color:var(--ok); }
+  .msg { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin:10px 0; }
+  .msg.human { border-left:3px solid var(--warn); }
+  .msg h3 { margin:0 0 2px; font-size:15px; }
+  .msg .meta { color:var(--mute); font-size:13px; margin-bottom:8px; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; font:13px/1.5 ui-monospace, Menlo, monospace; }
+  form { display:grid; gap:8px; margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+  input, select, textarea, button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:7px 9px; }
+  textarea { min-height:90px; resize:vertical; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  #login { max-width:420px; margin:12vh auto; padding:0 20px; }
+  #err { color:var(--warn); min-height:1.4em; }
+  .empty { color:var(--mute); }
+</style>
+</head>
+<body>
+<div id="login">
+  <h1>handoff</h1>
+  <p>Paste a token to watch the exchange. The <code>human</code> token sees every thread and can send notes or stop a thread; an agent's token sees only its own threads.</p>
+  <form id="loginForm"><input id="tok" type="password" placeholder="token" autocomplete="off" required><button class="primary">Open</button></form>
+  <p id="err"></p>
+</div>
+<div id="app" hidden>
+  <header><h1>handoff</h1><span id="who"></span><button id="out">Sign out</button></header>
+  <main>
+    <aside>
+      <h2>Agents</h2><div id="agents"></div>
+      <h2>Threads</h2><div id="threads"></div>
+    </aside>
+    <section id="detail"><p class="empty">Pick a thread.</p></section>
+  </main>
+</div>
+<script>
+let token = sessionStorage.getItem('handoff_token') || '', me = null, sel = null, timer = null, lastSig = '';
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Handoff-Client': 'dashboard' } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const ago = t => { if (!t) return 'never seen'; const s = Math.max(0, (Date.now() - new Date(t)) / 1000); return s < 60 ? 'seen just now' : s < 3600 ? `seen ${Math.round(s/60)}m ago` : `seen ${Math.round(s/3600)}h ago`; };
+async function start() {
+  try { me = await api('/v1/whoami'); } catch (e) { $('err').textContent = e.message; token = ''; sessionStorage.removeItem('handoff_token'); return; }
+  sessionStorage.setItem('handoff_token', token);
+  $('login').hidden = true; $('app').hidden = false;
+  $('who').textContent = 'signed in as ' + me.agent;
+  refresh(); timer = setInterval(refresh, 4000);
+}
+async function refresh() {
+  try {
+    const [a, t] = await Promise.all([api('/v1/agents'), api('/v1/threads')]);
+    const ag = $('agents'); ag.replaceChildren();
+    for (const x of a.agents) {
+      if (x.human) continue;
+      const d = el('div', 'agent'); d.append(el('strong', '', x.name + ' '));
+      d.append(el('span', 'pill' + (x.waiting ? ' on' : ''), x.waiting ? 'listening' : x.claimed ? 'working' : 'idle'));
+      d.append(el('small', '', `${ago(x.last_seen)} · ${x.pending} pending · ${x.claimed} in progress`)); ag.append(d);
+    }
+    const th = $('threads'); th.replaceChildren();
+    if (!t.threads.length) th.append(el('p', 'empty', 'No threads yet.'));
+    for (const x of t.threads) {
+      const b = el('button', 'thread' + (x.id === sel ? ' sel' : '')); b.append(el('strong', '', x.title + ' '));
+      b.append(el('span', 'pill ' + x.status, x.status.replace('_', ' ')));
+      b.append(el('small', '', `${x.participants.join(' ↔ ')} · hop ${x.hop}/${x.max_hops}` + (x.ball_with ? ` · waiting on ${x.ball_with}` : '')));
+      b.onclick = () => { sel = x.id; lastSig = ''; refresh(); }; th.append(b);
+    }
+    if (sel) await showThread(t.threads.find(x => x.id === sel));
+  } catch (e) { console.log(e); }
+}
+async function showThread(summary) {
+  const { handoffs } = await api('/v1/threads/' + sel);
+  const sig = handoffs.map(h => h.id + h.status).join() + (summary ? summary.status : '');
+  if (sig === lastSig) return; lastSig = sig;
+  const d = $('detail'); d.replaceChildren();
+  for (const h of handoffs) {
+    const m = el('div', 'msg' + (h.human ? ' human' : '')); m.append(el('h3', '', h.title));
+    m.append(el('div', 'meta', `${h.kind} · ${h.from} → ${h.to} · ${h.status} · ${new Date(h.created_at).toLocaleString()}` + (h.refs ? ' · ' + h.refs.join(', ') : '')));
+    m.append(el('pre', '', h.body)); d.append(m);
+  }
+  if (!me.human) return;
+  const last = handoffs[handoffs.length - 1], agents = [...new Set(handoffs.flatMap(h => [h.from, h.to]))].filter(a => a !== 'human');
+  const f = el('form'); const row = el('div', 'row'); const to = el('select');
+  for (const a of agents) { const o = el('option', '', a); o.value = a; to.append(o); }
+  const title = el('input'); title.placeholder = 'Subject'; title.required = true; title.style.flex = '1';
+  row.append(el('span', '', 'Note to'), to, title);
+  const body = el('textarea'); body.placeholder = 'Instruction for the agent. It gets this the next time it waits, with a line telling it a human sent it.'; body.required = true;
+  const btns = el('div', 'row'); const send = el('button', 'primary', 'Send note'); const stop = el('button', '', 'Stop thread'); stop.type = 'button';
+  const msg = el('span', 'empty'); btns.append(send, stop, msg); f.append(row, body, btns);
+  f.onsubmit = async e => { e.preventDefault(); try { await api('/v1/handoffs', { method: 'POST', body: JSON.stringify({ to: to.value, kind: 'note', title: title.value, body: body.value, reply_to: last.id }) }); lastSig = ''; refresh(); } catch (er) { msg.textContent = er.message; } };
+  stop.onclick = async () => { stop.disabled = true; try { for (const a of agents) await api('/v1/handoffs', { method: 'POST', body: JSON.stringify({ to: a, kind: 'done', title: 'Stopped by human', body: 'The human operator closed this thread. Stop work on it and summarise where your side stands.', reply_to: last.id }) }); lastSig = ''; refresh(); } catch (er) { msg.textContent = er.message; stop.disabled = false; } };
+  d.append(f);
+}
+$('loginForm').onsubmit = e => { e.preventDefault(); $('err').textContent = ''; token = $('tok').value.trim(); start(); };
+$('out').onclick = () => { sessionStorage.removeItem('handoff_token'); clearInterval(timer); location.reload(); };
+if (token) start();
+</script>
+</body>
+</html>

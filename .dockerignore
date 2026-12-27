@@ -1,0 +1,7 @@
+.git
+bin
+data
+handoffs.json
+tokens.txt
+.env
+.handoff

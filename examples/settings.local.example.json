@@ -1,0 +1,12 @@
+{
+  "env": {
+    "HANDOFF_URL": "https://handoff.example.internal",
+    "HANDOFF_TOKEN": "REPLACE_WITH_YOUR_TOKEN",
+    "HANDOFF_PEER": "web"
+  },
+  "permissions": {
+    "allow": [
+      "mcp__plugin_handoff_handoff"
+    ]
+  }
+}

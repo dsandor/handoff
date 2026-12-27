@@ -1,0 +1,17 @@
+{
+  "name": "handoff",
+  "owner": {
+    "name": "David Sandor",
+    "url": "https://github.com/dsandor"
+  },
+  "metadata": {
+    "description": "Agent-to-agent handoffs for Claude Code sessions working across repos."
+  },
+  "plugins": [
+    {
+      "name": "handoff",
+      "source": "./plugin",
+      "description": "Agent-to-agent handoffs between Claude Code sessions working in different repos, via a tiny Go server."
+    }
+  ]
+}

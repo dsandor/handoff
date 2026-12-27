@@ -1,0 +1,7 @@
+# One name=token per line. Generate each token with: handoff token
+# Keep the real file out of git (tokens.txt is in .gitignore) and chmod 600 it.
+# "human" is optional: it is the operator who can watch every thread in the
+# dashboard, send notes to agents, and stop a thread.
+api=REPLACE_WITH_OUTPUT_OF_handoff_token
+web=REPLACE_WITH_OUTPUT_OF_handoff_token
+human=REPLACE_WITH_OUTPUT_OF_handoff_token
