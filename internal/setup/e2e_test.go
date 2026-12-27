@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,5 +172,139 @@ func TestExportRefusesUnsafeThreadID(t *testing.T) {
 	}
 	if out, err := run(t, bin, dir, "", "export", "-dir", "out", "../also-escaped"); err == nil {
 		t.Fatalf("unsafe id on the command line accepted:\n%s", out)
+	}
+}
+
+func whoamiStatus(url, token string) int {
+	req, _ := http.NewRequest("GET", url+"/v1/whoami", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// The way the server runs in a cluster: no project, no settings, a tokens
+// file it creates itself, and every admin action a subcommand.
+func TestClusterServerThroughTheCLI(t *testing.T) {
+	newWorld(t)
+	bin, _ := localserver.Executable()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "data", "tokens.txt")
+	if err := os.Mkdir(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	url := "http://" + addr
+
+	var logs bytes.Buffer
+	srv := exec.Command(bin, "serve", "-addr", addr, "-data", "")
+	srv.Dir = dir
+	srv.Env = append(os.Environ(), "HANDOFF_TOKENS_FILE="+file, "HANDOFF_INIT_TOKENS=1")
+	srv.Stdout, srv.Stderr = &logs, &logs
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	stop := func() {
+		if !stopped {
+			stopped = true
+			_ = srv.Process.Signal(syscall.SIGTERM)
+			_ = srv.Wait()
+		}
+	}
+	defer stop()
+	up := false
+	for i := 0; i < 100 && !up; i++ {
+		if resp, err := http.Get(url + "/healthz"); err == nil {
+			resp.Body.Close()
+			up = true
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if !up {
+		t.Fatalf("server did not start:\n%s", logs.String())
+	}
+
+	t.Setenv("HANDOFF_TOKENS_FILE", file)
+	t.Setenv("HANDOFF_PUBLIC_URL", url)
+	human, ok := localserver.LookupToken(file, "human")
+	if !ok {
+		t.Fatal("no human token in the created file")
+	}
+	if got := strings.TrimSpace(mustRun(t, bin, dir, "", "token", "-name", "human")); got != human {
+		t.Fatalf("token -name human = %q", got)
+	}
+	if out, err := run(t, bin, dir, "", "token", "-name", "nobody"); err == nil {
+		t.Fatalf("token for an unknown name succeeded:\n%s", out)
+	}
+	if got := strings.TrimSpace(mustRun(t, bin, dir, "", "token")); len(got) != 48 || got == human {
+		t.Fatalf("plain token = %q", got)
+	}
+
+	out := mustRun(t, bin, dir, "", "invite", "web")
+	inv, err := Decode(out)
+	if err != nil || inv.URL != url || inv.Name != "web" {
+		t.Fatalf("invite = %+v, %v\n%s", inv, err, out)
+	}
+	if code := whoamiStatus(url, inv.Token); code != 200 {
+		t.Fatalf("invited token: status %d", code)
+	}
+
+	if out := mustRun(t, bin, dir, "", "revoke", "web"); !strings.Contains(out, "revoked web") {
+		t.Fatalf("revoke output:\n%s", out)
+	}
+	code := 200
+	for i := 0; i < 60 && code != 401; i++ {
+		time.Sleep(50 * time.Millisecond)
+		code = whoamiStatus(url, inv.Token)
+	}
+	if code != 401 {
+		t.Fatalf("revoked token still accepted: status %d", code)
+	}
+	if out, err := run(t, bin, dir, "", "revoke", "human"); err == nil || !strings.Contains(out, "only name") {
+		t.Fatalf("revoking the last name: %v\n%s", err, out)
+	}
+
+	before, _ := os.ReadFile(file)
+	out = mustRun(t, bin, dir, "", "invite", "api", "-offline")
+	if !strings.Contains(out, "\n  api=") || !strings.Contains(out, "handoff1.") || !strings.Contains(out, "once the Secret is updated") {
+		t.Fatalf("offline invite output:\n%s", out)
+	}
+	if after, _ := os.ReadFile(file); string(after) != string(before) {
+		t.Fatal("offline invite changed the tokens file")
+	}
+	mustRun(t, bin, dir, "", "invite", "ops")
+	out = mustRun(t, bin, dir, "", "invite", "ops", "-offline")
+	if !strings.Contains(out, "no Secret change is needed") {
+		t.Fatalf("offline invite for an existing name:\n%s", out)
+	}
+
+	stop()
+	if !strings.Contains(logs.String(), "handoff token -name human") {
+		t.Fatalf("log does not say how to show the token:\n%s", logs.String())
+	}
+	for _, tok := range []string{human, inv.Token} {
+		if strings.Contains(logs.String(), tok) {
+			t.Fatalf("a token is in the server log:\n%s", logs.String())
+		}
+	}
+}
+
+func TestServeInitTokensNeedsFile(t *testing.T) {
+	newWorld(t)
+	bin, _ := localserver.Executable()
+	t.Setenv("HANDOFF_TOKENS_FILE", "")
+	out, err := run(t, bin, t.TempDir(), "", "serve", "-init-tokens", "-tokens", "a=b", "-data", "", "-addr", "127.0.0.1:0")
+	if err == nil || !strings.Contains(out, "-tokens-file") {
+		t.Fatalf("serve -init-tokens without a file: %v\n%s", err, out)
 	}
 }
